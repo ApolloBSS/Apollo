@@ -17,17 +17,20 @@
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <AssemblyName>Apollo</AssemblyName>
     <RootNamespace>BssOverlay</RootNamespace>
-    <Version>2.7.2</Version>
+    <Version>3.0.0</Version>
     <Product>Apollo</Product>
     <Description>Apollo - overlay for Bee Swarm Simulator</Description>
     <Copyright>Apollo</Copyright>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>app.ico</ApplicationIcon>
+    <!-- Udgaven til andre: ingen testkommandoer, ingen fejlsøgningsdata og ingen stier fra min pc. Test bygges med -p:Dev=1. -->
+    <DefineConstants Condition="'$(Dev)' == '1'">$(DefineConstants);DEV</DefineConstants>
     <DebugType>none</DebugType><Deterministic>true</Deterministic><PathMap>$(MSBuildProjectDirectory)=/apollo</PathMap>
     <StartupHookSupport>false</StartupHookSupport><IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <!-- WPF0001: ThemeMode er markeret som eksperimentel. WFO0003: DPI styres af manifestet. -->
     <NoWarn>$(NoWarn);WPF0001;WFO0003</NoWarn>
   </PropertyGroup>
+  <ItemGroup Condition="'$(Dev)' != '1'"><Compile Remove="DevTests.cs" /></ItemGroup>
   <ItemGroup>
     <!-- Viser BSS Values i prisvinduet. Selve browseren (Edge WebView2) er en del af Windows. -->
     <PackageReference Include="Microsoft.Web.WebView2" Version="[1.0.4443.33]" />

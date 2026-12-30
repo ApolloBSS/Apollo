@@ -1,13 +1,17 @@
 # Apollo
 
-A free overlay for Bee Swarm Simulator on Windows. It reads your screen and shows buff timers, honey per second, pollen per second, and wax and macro counters.
+A free overlay for Bee Swarm Simulator on Windows. It reads the game's picture and shows buff timers, honey per second, pollen per second, zoom windows for Field Boost, Super Smoothie and Purple Potion, wax and macro counters, and dispenser timers. It works with red, blue and white hives.
 
 ## What it does and does not do
 
 - It takes pictures of the Roblox window and reads the numbers and icons in them.
+- On Windows 11 it can read the Roblox window even when something lies on top, for example another overlay over your honey. It uses Windows' own window capture, the same kind that recording programs use. The code is in [WindowGrab.cs](src/WindowGrab.cs). On Windows 10 the places Apollo reads must be free.
 - It does not inject anything, and it does not read or change Roblox's memory or files.
-- It does not farm, walk or play for you.
-- **It can press a key, in one feature only.** "45 degree turn" is off until you pick keys for it. Then one press from you gives one press of `,` or `.` in the game. The code is in [CameraTurn.cs](src/CameraTurn.cs).
+- It does not farm or walk for you.
+- **It can press keys, in two features only.** Both are off until you set them up.
+  - "45 degree turn": one press from you gives one press of `,` or `.` in the game. The code is in [CameraTurn.cs](src/CameraTurn.cs).
+  - "Hotbar macro": a small macro. When you start it, it presses the one slot key you picked (1-7), every 1 to 120 seconds as you choose, and only while Roblox is in front. It is always off when Apollo opens. The code is in [StingerMacro.cs](src/StingerMacro.cs).
+- The dispenser timers read the box at the top of the game and the messages on the right. While a dispenser's box is on screen, Apollo also checks if you press E or click the box, so it knows you took it. It does not watch any other keys for this, and nothing is saved except the timers. The code is in [PromptBox.cs](src/PromptBox.cs).
 - The price window opens bssmvalues.com inside Apollo. Nothing else in Apollo's own code uses the internet.
 
 Apollo is not made or approved by Roblox or Onett. Nobody can promise how they will treat any tool, so use it at your own risk.
@@ -28,9 +32,9 @@ dotnet publish src -c Release -r win-x64 --self-contained true -p:EnableCompress
 
 ## Check that the download matches this code
 
-Version 2.7.2 was built from this code with .NET SDK 10.0.302. Building it again on the same PC gave exactly the same file:
+Version 3.0 was built from this code with .NET SDK 10.0.302. Building it again on the same PC gave exactly the same file:
 
-    SHA256 D8A66EE7435CA63A127E3FCD18215C20175B1B3D0F57E33F4E12F77DAB25BE16
+    SHA256 53142B7CDD81FE6A90741F2672469BDABE38A6EDE1881F4C717A76B11E12950E
 
 Other SDK versions can give a different file.
 
