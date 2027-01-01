@@ -55,7 +55,7 @@ public sealed class RoundReader
         int left = Math.Max(0, head.X - 2), right = head.X + head.Width * 47 / 100, top = head.Bottom + 3, bottom = Math.Min(img.Height, head.Bottom + 27); if (bottom - top < 18) return null;
         int middle = MessageBars.Mean(img, right - 2, (top + bottom) / 2); var bar = new Bar(left, top, right, bottom, middle);
         string first = _ocr.Read(img, bar), second = _ocr.Read(img, bar, 4); Trace?.Invoke(first + " | " + second);
-        return Number(first) is { } one && Number(second) is { } two && one == two ? one : null;
+        int? one = Number(first), two = Number(second); if (one is null != two is null) { string third = _ocr.Read(img, bar, 2); Trace?.Invoke(first + " | " + second + " | " + third); return Number(third) is { } three && three == (one ?? two) ? three : null; } return one == two ? one : null; // gik kun den ene galt, afgør en tredje det
     }
 
     internal static int? Number(string text)
@@ -66,17 +66,17 @@ public sealed class RoundReader
     }
 }
 
-/// <summary>Husker runden. En ny runde skal læses to gange i træk, og et lavere tal fire gange, for så er et ciffer nok blevet væk. Feltet kan være dækket et øjeblik, uden at den bliver glemt.</summary>
+/// <summary>Husker runden. En ny runde skal læses to gange, og et lavere tal fire gange, for så er et ciffer nok blevet væk. En aflæsning, der ikke lykkes, starter ikke forfra. Feltet kan være dækket et øjeblik, uden at runden bliver glemt, men er det helt væk, er runden slut.</summary>
 public sealed class RoundMemory
 {
-    private const double Forget = 90;
-    private int? _next; private int _same; private double _seen = double.NegativeInfinity;
+    private const double Forget = 90, Gone = 8, Old = 15;
+    private int? _next; private int _same; private double _seen = double.NegativeInfinity, _nextAt, _goneAt = double.NaN;
     public int? Round { get; private set; }
 
-    public void Update(int? read, double now)
+    public void Update(int? read, double now, bool gone = false)
     {
-        if (read is null) { _next = null; _same = 0; if (now - _seen > Forget) Round = null; return; }
-        _same = read == _next ? _same + 1 : 1; _next = read;
+        if (!gone) _goneAt = double.NaN; else if (double.IsNaN(_goneAt)) _goneAt = now; if (now - _nextAt > Old) { _next = null; _same = 0; } if (read is null) { if (now - _seen > Forget || now - _goneAt >= Gone) { Round = _next = null; _same = 0; } return; }
+        _same = read == _next ? _same + 1 : 1; _next = read; _nextAt = now;
         if (read == Round || _same >= (read < Round ? 4 : 2)) { Round = read; _seen = now; }
     }
 }
@@ -87,7 +87,7 @@ public sealed class RoundAlarm
     private int? _last;
     public bool Begins(int? round)
     {
-        if (round is null) { _last = null; return false; }
+        if (round is null) return false; // kommer feltet igen i samme runde, siges der ikke til en gang til
         if (round == _last) return false;
         _last = round; return RoundReader.Cogmower.Contains(round.Value);
     }

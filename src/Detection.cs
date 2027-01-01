@@ -43,7 +43,7 @@ public sealed class BuffTemplate
     private readonly IconPoint[] _drawing; // ikonets tegning: samme farve hele tiden
     private readonly IconPoint[] _probe;   // få, spredte punkter til hurtig sortering
     private readonly int[][] _background;  // kolonner med ren baggrund, pr. række
-    private readonly bool _darkDrawing;
+    private readonly bool _darkDrawing, _paleDrawing;
     private readonly PixelImage _icon;
     public BuffDef Def { get; }
 
@@ -80,7 +80,7 @@ public sealed class BuffTemplate
         int Middle(Func<IconPoint, int> part) => _drawing.Select(part).Order().ElementAt(_drawing.Length / 2);
         _tone = (Middle(p => p.R), Middle(p => p.G), Middle(p => p.B));
         _probe = Enumerable.Range(0, 14).Select(i => _drawing[(int)((i + 0.5) * _drawing.Length / 14)]).ToArray();
-        _darkDrawing = _drawing.Average(p => Colors.Max((p.R, p.G, p.B))) < 70;
+        _darkDrawing = _drawing.Average(p => Colors.Max((p.R, p.G, p.B))) < 70; _paleDrawing = !def.Face && !def.Sticker && Math.Min(_tone.R, Math.Min(_tone.G, _tone.B)) > 150;
     }
 
     /// <summary>Tegningens mest almindelige farve.</summary>
@@ -197,18 +197,18 @@ public sealed class BuffTemplate
             low = high = Size;
         }
 
-        int all = 0, good = 0, dimAll = 0, dimClear = 0;
+        int all = 0, good = 0, dimAll = 0, dimClear = 0, dimSame = 0;
         for (int r = 1; r < Size - 1; r++)
             foreach (int c in _background[r])
             {
                 var p = img[mapX[c], mapY[r]];
                 if (r >= full) { all++; if (Colors.Diff(p, FullColor(c, r)) <= 40) good++; }
-                else if (r < dim) { dimAll++; if (Colors.Max(p) > 50) dimClear++; }
+                else if (r < dim) { dimAll++; if (Colors.Max(p) > 50) dimClear++; if (Colors.Diff(p, _tone) < 46) dimSame++; }
             }
         double bgScore = all == 0 ? 1 : good / (double)all;
         if (bgScore < minScore - 0.03) return null;
         // En sort tegning på sort baggrund er ikke et ikon: den tømte del skal kunne skelnes fra tegningen.
-        if (_darkDrawing && dimAll > 20 && dimClear < dimAll * 0.6 && low < 8) return null;
+        if (_darkDrawing && dimAll > 20 && dimClear < dimAll * 0.6 && low < 8) return null; if (_paleDrawing && dimAll > 20 && dimSame > dimAll * 0.35) return null; // og en hvid stjerne på hvid bund er bare noget hvidt i spillet
         if (high < 2.5 && drawingScore < 0.94) return null;
 
         return new BuffReading(x, y, low / Size, high / Size, null, drawingScore * 0.6 + bgScore * 0.4, size);

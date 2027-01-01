@@ -15,7 +15,7 @@ namespace BssOverlay;
 /// <param name="Gradient">Baggrunden skifter farve fra top til bund, så hver række sammenlignes med ikonets egen farve.</param>
 /// <param name="DrawMin">Så meget skal en farve afvige fra baggrunden, før den er en del af tegningen.</param>
 /// <param name="Sticker">Ikonet er en tegning uden fast bund, og tiden kan ikke ses på det. Har den en varighed, starter nedtællingen, når det dukker op.</param>
-/// <param name="Linger">Spillet fjerner selv ikonet et øjeblik (mærkerne, når man går ud og ind af dem). Så længe bliver flisen stående.</param>
+/// <param name="Linger">Mærkerne: flisen må kun vise dem, man står i lige nu, så den slukkes så længe efter, at spillet fjerner ikonet. Ikonet hopper, når tallet skifter, så helt 0 kan det ikke være.</param>
 /// <param name="Hive">Buffen hører kun til den eller de slags hive, der står her: "red", "blue" eller "red white". Tomt = alle.</param>
 /// <param name="Most">Ikonet er en måler: fuldt ikon er så mange gange, tomt er x1. Spillet skriver ikke noget tal på det.</param>
 /// <param name="Grey">Tegningen er helt uden farve (bladene), så et farvet ikon med samme form er noget andet.</param>
@@ -68,7 +68,7 @@ public static class Catalog
     public static readonly BuffDef Precision = new("precision", "Precision", (142, 79, 180), 60, 10, Hive: RedWhite);
     public static readonly BuffDef Focus = new("focus", "Focus", (34, 255, 6), 20, 10);
     public static readonly BuffDef Inspire = new("inspire", "Inspire", (246, 240, 19), 5, 50);
-    public static readonly BuffDef Mark = new("mark", "Precise Mark", (234, 234, 230), 0, 9, Linger: 1.6, Hive: RedWhite);
+    public static readonly BuffDef Mark = new("mark", "Precise Mark", (234, 234, 230), 0, 9, Linger: 0.4, Hive: RedWhite);
     /// <summary>Målt på to hele forløb: 44,6 sekunder begge gange.</summary>
     public static readonly BuffDef Star = new("star", "Scorch active", (62, 58, 60), 45, 999, Sticker: true, Hive: Red);
     /// <summary>Den blå udgave af Scorching Star. Varer lige så længe (wikien).</summary>
@@ -106,8 +106,8 @@ public static class Catalog
         new("darkheat", "Dark Heat", (143, 79, 180), 0, 99, Hive: Red),
         new("flamefuel", "Flame Fuel", (183, 42, 24), 15, 1, Hive: Red),
         Rage,
-        new("pollenmark", "Pollen Mark", (61, 113, 59), 0, 9, Linger: 1.6),
-        new("honeymark", "Honey Mark", (61, 113, 59), 0, 9, DrawMin: 42, Linger: 1.6),
+        new("pollenmark", "Pollen Mark", (61, 113, 59), 0, 9, Linger: 0.4),
+        new("honeymark", "Honey Mark", (61, 113, 59), 0, 9, DrawMin: 42, Linger: 0.4),
         new("polar", "Polar Bear", (219, 220, 220), 30, 1, Tolerance: 4, DrawTolerance: 24, Face: true),
         new("motherbear", "Mother Bear", (189, 175, 109), 30, 1, Tolerance: 4, DrawTolerance: 24, Face: true),
         new("sciencebear", "Science Bear", (179, 141, 76), 30, 1, Tolerance: 4, DrawTolerance: 24, Face: true),

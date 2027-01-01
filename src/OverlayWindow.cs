@@ -477,7 +477,7 @@ public sealed class SignalWindow : FloatingWindow
         bool lit = snap.Counters.GetValueOrDefault("gummy") >= _settings.IncomingAt; if (snap[Catalog.GummyStar].Active) _litAt = double.NaN; else if (lit && double.IsNaN(_litAt)) _litAt = now;
         pop |= _gummy.Update(snap.Counters.GetValueOrDefault("gummy"), _settings.IncomingAt, on && _settings.White && _settings.SignalGummy && !snap[Catalog.GummyStar].Active && now - _litAt < ReadyStays, now, all && _settings.White);
         bool coconut = _coconut.Update(snap.Counters.GetValueOrDefault("coconut"), _settings.VoiceCoconutAt, on && _settings.SignalCoconut, now, all);
-        bool example = Moving || now < _testUntil; _cog.Say("ROUND " + (_cogRound ?? 3));
+        bool example = Moving || now < _testUntil; if (_cogRound is { } at) _cog.Say("ROUND " + at); else if (example) _cog.Say("ROUND 3");
         bool cog = _cog.Light(example || (_cogRound is not null && _settings is { ShowIncoming: true, SignalCog: true }), now); double cogRow = _cog.Calm(!example && now >= _cogUntil);
         double rows = (pop ? 1 : 0) + (coconut ? 1 : 0) + (dark ? 1 : 0) + (cog ? cogRow : 0); _scale.Height = (rows > 0 ? rows : 1) * RowHeight * _settings.SignalSize / 100;
         Appear(pop || coconut || dark || cog, now < _testUntil);

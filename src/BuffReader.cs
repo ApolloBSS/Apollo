@@ -45,16 +45,16 @@ public sealed class BuffTracker(BuffDef def)
     /// <param name="prompt">Her dækker spillets egen "E"-boks rækken.</param>
     public void Update(BuffReading? r, double now, (int Left, int Right)? prompt = null)
     {
-        bool running = Running(now);
+        bool running = Running(now); double before = _readAt;
         if (r is not null) _readAt = now;
-        else if (running && prompt is { } box && _x > box.Left - BuffTemplate.Size && _x < box.Right && now - _readAt < (def.Duration > 0 ? def.Duration : 6)) { Hold(now); return; }
+        else if (running && prompt is { } box && _x > box.Left - BuffTemplate.Size && _x < box.Right && now - _readAt < (def.Duration > 0 ? def.Duration : def.Linger > 0 ? 1 : 6)) { Hold(now); return; }
         // Et næsten tomt ikon tæller kun, hvis buffen allerede kørte og sidder samme sted.
-        if (r is null || (r.NearlyEmpty && def.Most == 0 && !(running && Math.Abs(r.X - _x) <= 80)))
+        if (r is null || ((r.NearlyEmpty || (def.Duration is > 0 and <= 8 && !def.Sticker && !def.Petal && r.High * def.Duration < 1.2)) && def.Most == 0 && !(running && Math.Abs(r.X - _x) <= 80))) // en kort buff begynder altid fuld, så en ny med under 1,2 sekund tilbage er noget andet, der ligner
         {
             if (!running && now - _lastSeen > Patience) { _seen = 0; _empty++; }
             return;
         }
-        if (now - _lastSeen > Patience) { _seen = 0; _stacks = null; _candidate = null; _exact = _exactNext = null; _jumps = 0; _heldSince = now; }
+        if (now - _lastSeen > Patience) { _seen = 0; _stacks = null; _candidate = null; _exact = _exactNext = null; _jumps = 0; if (now - before > 0.35 || Math.Abs(r.High - _heldFill) > 0.001) _heldSince = now; } // står det stadig stille, er det stadig ikke en buff
 
         if (def.Sticker)
         {
@@ -110,7 +110,7 @@ public sealed class BuffTracker(BuffDef def)
     /// <summary>Buff-rækken kan ikke ses lige nu (et vindue dækker). Uret går videre, og flisen bliver stående.</summary>
     public void Hold(double now)
     {
-        if (Running(now)) { _lastSeen = now; _heldSince = now; }
+        if (def.Linger > 0 && now - _readAt > 1) return; /* om man står i et mærke, kan ikke gættes */ if (Running(now)) { _lastSeen = now; _heldSince = now; }
         else _empty = 0;
     }
 
@@ -453,13 +453,13 @@ public sealed class BuffReader : IDisposable
             rounds ??= new RoundReader(); if (!rounds.Works) return;
             try
             {
-                var area = RoundReader.Area(a.Width, a.Height); area.Offset(a.X, a.Y); var alone = ScreenGrab.SeesThrough(window, area) ? (side ??= new()).FromWindow(area) : null; var img = alone ?? (side ??= new()).Take(area); int? read = null;
+                var area = RoundReader.Area(a.Width, a.Height); area.Offset(a.X, a.Y); var alone = ScreenGrab.SeesThrough(window, area) ? (side ??= new()).FromWindow(area) : null; var img = alone ?? (side ??= new()).Take(area); int? read = null; bool gone = false; D.Rectangle[] own; lock (_lock) own = _own; own = Array.ConvertAll(own, ScreenGrab.ToGame);
                 if (RoundReader.Find(img) is { } head)
                 {
-                    var on = new D.Rectangle(area.X + head.X, area.Y + head.Y, head.Width, head.Height + 28); D.Rectangle[] own; lock (_lock) own = _own; own = Array.ConvertAll(own, ScreenGrab.ToGame);
+                    var on = new D.Rectangle(area.X + head.X, area.Y + head.Y, head.Width, head.Height + 28);
                     if (alone is not null || (!own.Any(o => o.IntersectsWith(on)) && !ScreenGrab.IsCovered(window, on))) read = rounds.Read(img, head);
                 }
-                memory.Update(read, now); _round = memory.Round ?? 0;
+                else gone = alone is not null || (!own.Any(o => o.IntersectsWith(area)) && !ScreenGrab.IsCovered(window, area)); memory.Update(read, now, gone); _round = memory.Round ?? 0;
             }
             catch (Exception e) when (e is Win32Exception or System.Runtime.InteropServices.COMException) { }
         }
