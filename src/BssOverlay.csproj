@@ -19,7 +19,7 @@
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <AssemblyName>Apollo</AssemblyName>
     <RootNamespace>BssOverlay</RootNamespace>
-    <Version>3.1.9</Version>
+    <Version>3.1.10</Version>
     <Product>Apollo</Product>
     <Description>Apollo - overlay for Bee Swarm Simulator</Description>
     <Copyright>Apollo</Copyright>
