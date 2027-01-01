@@ -187,7 +187,7 @@ public sealed class PromptBox
     internal static bool Taken(D.Rectangle box)
     {
         bool key = (GetAsyncKeyState(0x45) & 0x8001) != 0, click = (GetAsyncKeyState(1) & 0x8001) != 0;
-        return key || (click && GetCursorPos(out var at) && box.Contains(at.X, at.Y));
+        return key || (click && GetCursorPos(out var at) && ScreenGrab.ToGame(new D.Rectangle(at.X, at.Y, 1, 1)) is var spot && box.Contains(spot.X, spot.Y));
     }
 
     [StructLayout(LayoutKind.Sequential)] private struct POINT { public int X, Y; }

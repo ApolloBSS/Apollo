@@ -15,6 +15,8 @@ namespace BssOverlay;
 /// <param name="IconSize">Normalt 38. Spillet lader ikonet hoppe i størrelse, hver gang buffen fornyes.</param>
 public sealed record BuffReading(int X, int Y, double Low, double High, int? Stacks, double Score, int IconSize)
 {
+    /// <summary>Gange-tallet med decimaler, når spillet skriver et.</summary>
+    public double? Exact { get; init; }
     public double Fill => (Low + High) / 2;
     public bool NearlyEmpty => High * BuffTemplate.Size < 2.5;
     public bool Popping => Math.Abs(IconSize - BuffTemplate.Size) >= 2;
@@ -56,7 +58,7 @@ public sealed class BuffTemplate
             var bg = new List<int>();
             for (int x = 1; x < Size - 1; x++)
             {
-                if (y >= DigitTop && x >= DigitLeft && def.HasDigits) continue; // her kan der stå et tal
+                if (y >= DigitTop && x >= (def.Wide ? 5 : DigitLeft) && def.HasDigits) continue; // her kan der stå et tal
                 var p = icon[x, y];
                 if (def.Face)
                 {
@@ -222,14 +224,23 @@ public sealed class BuffTemplate
         return strong < spots * 0.25 && near < spots * 0.1;
     }
 
-    public int? ReadStacks(PixelImage img, BuffReading r)
+    public int? ReadStacks(PixelImage img, BuffReading r) => ReadStacks(img, r, Def);
+    /// <summary>Tallet med to decimaler, fx "x1.43". Prikken er for lille til at blive læst, så der skal være præcis tre cifre.</summary>
+    internal static double? ReadExact(PixelImage img, BuffReading r, BuffDef def)
+    {
+        if (def.Exact <= 0) return null;
+        double k = r.IconSize / (double)Size; int dx = (int)(5 * k), dy = (int)(DigitTop * k);
+        return DigitReader.Read(img, r.X + dx, r.Y + dy, r.IconSize - dx, r.IconSize - dy, k * 0.7, 3, small: true).Value is { } n && n >= 100 && n <= def.Exact * 100 ? n / 100.0 : null;
+    }
+
+    internal static int? ReadStacks(PixelImage img, BuffReading r, BuffDef Def)
     {
         if (Def.MaxStacks <= 1) return 1;
-        double k = r.IconSize / (double)Size; bool pale = Def.Sticker && Def.Pale;
+        double k = r.IconSize / (double)Size; bool pale = (Def.Sticker || Def.Petal) && Def.Pale;
         int dx = (int)(DigitLeft * k), dy = (int)(DigitTop * k);
         var (found, value) = DigitReader.Read(img, r.X + dx, r.Y + dy, r.IconSize - dx, r.IconSize - dy, k, white: pale);
         // Tal over 99 skrives med mindre skrift, så de kan være der.
-        if (value is null && Def.MaxStacks > 99) (_, value) = DigitReader.Read(img, r.X + dx, r.Y + dy, r.IconSize - dx, r.IconSize - dy, k * 0.8, 3, white: pale);
+        if (value is null && Def.MaxStacks > 99) (_, value) = DigitReader.Read(img, r.X + dx, r.Y + dy, r.IconSize - dx, r.IconSize - dy, k * 0.8, 3, white: pale); if (value is null && Def.MaxStacks == 999) (_, value) = DigitReader.Read(img, r.X + dx, r.Y + dy, r.IconSize - dx, r.IconSize - dy, k * 0.7, 3, white: pale);
         // Gummyball går til x1000, og det tal er endnu lidt mindre.
         if (value is null && Def.MaxStacks > 999) foreach (double part in new[] { 0.8, 0.7 }) if (value is null) { (_, value) = DigitReader.Read(img, r.X + dx, r.Y + dy, r.IconSize - dx, r.IconSize - dy, k * part, 4, white: pale); if (value is null && part < 0.8) (_, value) = DigitReader.Read(img, r.X + dx, r.Y + dy, r.IconSize - dx, r.IconSize - dy, k * part, 3, white: pale); }
         if (!found) return Def.Sticker && Def.Duration > 0 ? value : Def.Sticker ? value ?? 1 : r.Popping ? null : 1; // spillet skriver intet tal ved 1 stack
@@ -262,12 +273,18 @@ public sealed class BuffBar
     private BuffTemplate[] _templates = [];
     private string _hive = "";
     /// <summary>Der ledes kun efter den slags hives buffs. Sættes af den tråd, der læser.</summary>
-    public string Hive
+    public string Hive { get => _hive; set => Use(value, []); }
+    private string[] _others = [];
+    /// <summary>Hivens egne buffs og dem, brugeren selv har valgt fra de andre hives.</summary>
+    public void Use(string hive, string[] others)
     {
-        get => _hive;
-        set { if (value == _hive) return; _hive = value; _templates = Catalog.BuffsFor(value).Select(b => new BuffTemplate(b)).ToArray(); _lastCenter.Clear(); _lastFound.Clear(); }
+        if (hive == _hive && others.SequenceEqual(_others)) return;
+        (_hive, _others) = (hive, others); _templates = Catalog.BuffsFor(hive, others).Where(b => !b.ByShape).Select(b => new BuffTemplate(b)).ToArray(); _lastCenter.Clear(); _lastFound.Clear();
     }
     public BuffBar(string hive = Catalog.Red) => Hive = hive;
+
+    /// <summary>Billedet har fået en anden størrelse, så alt skal findes forfra.</summary>
+    public void Forget() { _row = null; _count = _countAge = 0; _lastCenter.Clear(); _lastFound.Clear(); }
 
     private readonly Dictionary<string, int> _lastCenter = [], _lastFound = [];
     private int? _row;
@@ -304,14 +321,44 @@ public sealed class BuffBar
             if (t.Def.Grey) continue; // et sort blad ligner for meget andet, når det ikke står præcis i rækken
             if (Popping(img, y, t, ignore) is { } r) { result[t.Def.Id] = r; _lastFound[t.Def.Id] = _scan; }
         }
+        if (!result.ContainsKey(Ring.Id) && Ring.Find(img, y, MaxX(img)) is { } ring && !Ignored(ring, ignore)) { result[Ring.Id] = ring; _lastFound[Ring.Id] = _scan; }
+        ReadPetals(img, y, ignore, result);
+        // Er rækken helt fyldt, laver spillet en række mere lige ovenover, og dér kommer de nyeste buffs.
+        if (y >= BuffTemplate.Size + 2 && _count >= Math.Min(50, img.Width / BuffTemplate.Size) - 1)
+            foreach (var (id, r) in Normal(img, y - BuffTemplate.Size, ignore, second: true)) result.TryAdd(id, r);
         OnePerPlace(result);
         foreach (var t in _templates)
         {
             if (!result.TryGetValue(t.Def.Id, out var r)) continue;
-            result[t.Def.Id] = r with { Stacks = t.ReadStacks(img, r) };
+            result[t.Def.Id] = r with { Stacks = t.ReadStacks(img, r), Exact = BuffTemplate.ReadExact(img, r, t.Def) };
             _lastCenter[t.Def.Id] = r.X + r.IconSize / 2;
         }
+        foreach (var def in Leaves)
+        {
+            if (!result.TryGetValue(def.Id, out var r)) continue;
+            result[def.Id] = r with { Stacks = BuffTemplate.ReadStacks(img, r, def) };
+            _lastCenter[def.Id] = r.X + r.IconSize / 2; _lastFound[def.Id] = _scan;
+        }
         return result;
+    }
+
+    private static readonly BuffDef[] Leaves = Array.FindAll(Catalog.Buffs, b => b.ByShape);
+
+    /// <summary>Bladene fra blooms. Hver gang man får et blad mere, hopper ikonet i størrelse, så de størrelser ses der også efter.</summary>
+    private void ReadPetals(PixelImage img, int row, IReadOnlyList<D.Rectangle> ignore, Dictionary<string, BuffReading> result)
+    {
+        var near = new List<int>(); bool lost = false; var found = new Dictionary<string, BuffReading>();
+        foreach (var def in Leaves) if (_scan - _lastFound.GetValueOrDefault(def.Id, -99) < 40 && _lastCenter.TryGetValue(def.Id, out int c)) near.Add(c);
+        int maxX = MaxX(img); Petals.Find(img, row, maxX, BuffTemplate.Size, near, found);
+        foreach (var def in Leaves) lost |= !found.ContainsKey(def.Id) && _scan - _lastFound.GetValueOrDefault(def.Id, -99) < 12;
+        if (lost || _scan % 3 == 0)
+            for (int size = 34; size <= SizeMax; size++) // mindre blade findes ikke, men øjet og hakken kan ligne et
+            {
+                if (size == BuffTemplate.Size) continue;
+                var more = new Dictionary<string, BuffReading>(); Petals.Find(img, row, maxX, size, near, more);
+                foreach (var (id, r) in more) if (!found.TryGetValue(id, out var old) || old.Popping && old.Score < r.Score) found[id] = r;
+            }
+        foreach (var (id, r) in found) if (!Ignored(r, ignore)) result[id] = r;
     }
 
     /// <summary>På hver plads i rækken er der kun ét ikon. Ligner to buffs hinanden (Pollen og Honey Mark), vinder den, der passer bedst.</summary>
@@ -330,13 +377,14 @@ public sealed class BuffBar
     private int MaxX(PixelImage img) => _count > 30 ? Math.Min(_maxX, img.Width) : Math.Min(_maxX, (int)Math.Min(1220, img.Width * 0.8)); // står ikonerne kant mod kant længere ud, følger vi med
 
     /// <summary>Ikoner i normal størrelse.</summary>
-    private Dictionary<string, BuffReading> Normal(PixelImage img, int y, IReadOnlyList<D.Rectangle> ignore)
+    private Dictionary<string, BuffReading> Normal(PixelImage img, int y, IReadOnlyList<D.Rectangle> ignore, bool second = false)
     {
         var result = new Dictionary<string, BuffReading>();
         if (y + BuffTemplate.Size + 1 >= img.Height) return result;
         int maxX = Math.Min(MaxX(img), img.Width - BuffTemplate.Size);
         foreach (var t in _templates)
         {
+            if (second && (t.Def.Sticker || t.Def.Face)) continue; // deroppe er det for usikkert
             BuffReading? best = null;
             // Spillet tegner nogle gange et ikon en halv pixel forskudt. Dér, hvor buffen lige var, er kravet derfor lavere.
             int near = _scan - _lastFound.GetValueOrDefault(t.Def.Id, -99) < 40 && _lastCenter.TryGetValue(t.Def.Id, out int c) ? c - BuffTemplate.Size / 2 : -99;
@@ -344,7 +392,7 @@ public sealed class BuffBar
             for (uint maybe = t.Maybe(img, eight, y, BuffTemplate.Size); maybe != 0; maybe &= maybe - 1)
             {
                 int x = eight + BitOperations.TrailingZeroCount(maybe); if (x > maxX) break;
-                if (t.Match(img, x, y, BuffTemplate.Size, Math.Abs(x - near) <= 40 ? 0.76 : 0.88) is not { } r || Ignored(r, ignore)) continue;
+                if (t.Match(img, x, y, BuffTemplate.Size, Math.Abs(x - near) <= 40 && !second ? 0.76 : 0.88) is not { } r || Ignored(r, ignore) || !InPlace(t.Def, r)) continue;
                 if (best is null || (best.NearlyEmpty && !r.NearlyEmpty) || (best.NearlyEmpty == r.NearlyEmpty && r.Score > best.Score)) best = r;
             }
             if (best is not null) result[t.Def.Id] = best;
@@ -383,10 +431,23 @@ public sealed class BuffBar
                 // Et nyt ikon efter det sidste i rækken hopper frem med fuld bund. Er den næsten tom, er det bare spillet, der ligner.
                 // Naboen kan dække en kant, mens ikonet hopper. Dér, hvor buffen lige var, er kravet derfor lavere.
                 double min = near is { } n && Math.Abs(x + size / 2 - n) <= 45 ? 0.78 : 0.86;
-                if (t.Match(img, x, y, size, min) is { } r && !Ignored(r, ignore) && !r.NearlyEmpty && (recent || t.Def.Sticker || _count == 0 || x + size / 2 < _count * BuffTemplate.Size || r.High >= 0.8) && (best is null || r.Score > best.Score)) best = r;
+                if (t.Match(img, x, y, size, min) is { } r && InPlace(t.Def, r) && !Ignored(r, ignore) && !r.NearlyEmpty && (recent || t.Def.Sticker || _count == 0 || x + size / 2 < _count * BuffTemplate.Size || r.High >= 0.8) && (best is null || r.Score > best.Score)) best = r;
             }
         }
         return best;
+    }
+
+    /// <summary>
+    /// Ikonerne står kant mod kant fra venstre, også når de hopper. Pop Stars lyse stjerne kan ligne et stykke af to andre ikoner (kyllingen og gaflen),
+    /// så den skal stå midt på en plads, når den ikke lige har været der.
+    /// </summary>
+    private bool InPlace(BuffDef def, BuffReading r)
+    {
+        if (!def.Sticker || !def.Pale || def.Grey) return true;
+        double at = r.X + r.IconSize / 2.0;
+        if (_scan - _lastFound.GetValueOrDefault(def.Id, -99) < 12 && _lastCenter.TryGetValue(def.Id, out int last) && Math.Abs(at - last) <= 60) return true;
+        double off = at % BuffTemplate.Size - BuffTemplate.Size / 2.0;
+        return Math.Abs(off) <= 4 && (_count == 0 || at < (_count + 2) * BuffTemplate.Size) && (def.Hive != Catalog.Blue || r.Score >= 0.93); // de rigtige passer 0,99 eller bedre // ude efter det sidste ikon er det spillet, der ligner
     }
 
     private static bool Ignored(BuffReading r, IReadOnlyList<D.Rectangle> ignore)
@@ -396,19 +457,71 @@ public sealed class BuffBar
         return false;
     }
 }
+
+/// <summary>
+/// Corruption er en lilla ring med et ansigt på næsten sort bund. Ringen er meget mørkere i spillet end på wikiens billede, og hvor mørk skifter,
+/// så den kendes på, at stregerne er lilla, og at alt det andet er mørkt. Målt på 45 rigtige ikoner fra blå og hvid hive.
+/// </summary>
+internal static class Ring
+{
+    public const string Id = "corruption";
+    private const int Size = BuffTemplate.Size;
+    private static readonly (int X, int Y)[] Line, Ground;
+
+    static Ring()
+    {
+        var icon = Catalog.IconPixels(Id); var line = new bool[Size, Size];
+        for (int y = 0; y < Size; y++) for (int x = 0; x < Size; x++) line[x, y] = icon[x, y] is var p && p.R > 200 && p.G < 90;
+        List<(int, int)> on = [], off = [];
+        for (int y = 1; y < Size - 1; y++)
+            for (int x = 1; x < Size - 1; x++)
+            {
+                if (y >= 21 && x >= 8) continue; // her står procenterne
+                if (line[x, y]) { on.Add((x, y)); continue; }
+                bool near = false; for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) near |= line[x + i, y + j];
+                if (!near) off.Add((x, y));
+            }
+        (Line, Ground) = ([.. on], [.. off]);
+    }
+
+    public static BuffReading? Find(PixelImage img, int row, int maxX)
+    {
+        BuffReading? best = null;
+        for (int k = 0; k * Size <= maxX; k++)
+            for (int dy = -1; dy <= 1; dy++)
+                for (int dx = -2; dx <= 2; dx++)
+                {
+                    int x = k * Size + dx, y = row + dy; if (x < 0 || y < 0 || x + Size > img.Width || y + Size > img.Height) continue;
+                    int miss = 0, most = (int)(Line.Length * 0.2);
+                    foreach (var (px, py) in Line) { var p = img[x + px, y + py]; if ((p.R - p.G <= 18 || p.B - p.G <= 18 || Math.Abs(p.R - p.B) >= 70) && ++miss > most) break; }
+                    if (miss > most) continue;
+                    int dark = 0; foreach (var (px, py) in Ground) if (Colors.Max(img[x + px, y + py]) < 75) dark++;
+                    double ground = dark / (double)Ground.Length, score = 0.5 * (1 - miss / (double)Line.Length) + 0.5 * ground;
+                    if (ground >= 0.74 && (best is null || score > best.Score)) best = new BuffReading(x, y, 1, 1, null, score, Size);
+                }
+        return best;
+    }
+}
+
 /// <summary>Læser de runde tællere lige over hotbaren (X-Flame og Scorching Star).</summary>
 public sealed class CounterRow
 {
     private const int Size = 35;
     private (CounterDef Def, IconPoint[] Symbol, IconPoint[] Base)[] _templates = [];
     private string _hive = "";
-    public string Hive { get => _hive; set { if (value != _hive) { _hive = value; _places.Clear(); _tries.Clear(); Load(); } } }
+    public string Hive { get => _hive; set => Use(value, []); }
+    private string[] _others = [];
+    public void Use(string hive, string[] others)
+    {
+        if (hive == _hive && others.SequenceEqual(_others)) return;
+        (_hive, _others) = (hive, others); _places.Clear(); _tries.Clear(); Load();
+    }
 
     public CounterRow(string hive = Catalog.Red) => Hive = hive;
 
     private void Load()
     {
-        _templates = Catalog.CountersFor(_hive).Concat(Catalog.ZoomedFor(_hive)).DistinctBy(c => c.Id).Select(c =>
+        _templates = Catalog.CountersFor(_hive, _others).Concat(Catalog.ZoomedFor(_hive)).DistinctBy(c => c.Id).Select(c =>
         {
             var icon = Catalog.IconPixels(c.Id + "_find");
             var points = new List<IconPoint>();
@@ -449,7 +562,7 @@ public sealed class CounterRow
         foreach (var (def, symbol, ground) in _templates)
         {
             // Ikke alle i blå hive har alle tre tællere. En, der aldrig er set, ledes der sjældnere efter.
-            int tries = _tries.GetValueOrDefault(def.Id); bool search = turn && (tries < 8 || _hive != Catalog.Blue || _round / 8 % 5 == 0);
+            int tries = _tries.GetValueOrDefault(def.Id); bool search = turn && (tries < 8 || (_hive != Catalog.Blue && !_others.Contains(def.Id)) || _round / 8 % 5 == 0);
             double best = 0; int bx = 0, by = 0;
             void Try(int x, int y)
             {
@@ -474,7 +587,7 @@ public sealed class CounterRow
             scores[def.Id] = best;
             _tries.Remove(def.Id);
             _places[def.Id] = (bx, by);
-            if (def.Id == "starsaw" && _hive != Catalog.White) continue; // her er kun billedet interessant
+            if (def.Id == "starsaw" && _hive != Catalog.White && !_others.Contains(def.Id)) continue; // her er kun billedet interessant
             int? value = CircleDigits.Read(img, bx, by); if (value is null && def.Ready && !HasInk(img, bx, by)) value = def.Max;
             result[def.Id] = value <= def.Max ? value : null;
         }

@@ -19,14 +19,16 @@ namespace BssOverlay;
 /// <summary>Menuen: sidebar til venstre, én side ad gangen til højre.</summary>
 public sealed partial class MenuWindow : Window
 {
-    public const string Version = "3.0";
-    private const int HotkeyToggle = 2, HotkeyProfile = 3, HotkeyPrices = 4, HotkeyBoost = 5, HotkeyStinger = 6, VkF8 = 0x77, VkF9 = 0x78, VkF10 = 0x79, VkF6 = 0x75, VkF7 = 0x76, ModNoRepeat = 0x4000, WmHotkey = 0x0312;
+    /// <summary>Altid filens eget nummer, så menuen og opdateringen ikke kan sige noget forskelligt.</summary>
+    public static readonly string Version = Updater.Short(typeof(MenuWindow).Assembly.GetName().Version!);
+
+    private const int FirstHotkey = 2, ModNoRepeat = 0x4000, WmHotkey = 0x0312;
 
     private static readonly Brush
         Card = Theme.Card, Ink = Theme.Ink, Green = Tile.Frozen(0x12, 0x8A, 0x35), Yellow = Tile.Frozen(0xFF, 0xD0, 0x47), Grey = Tile.Frozen(0x6A, 0x77, 0x7F);
 
     // Ikoner fra Windows' egen symbolskrift (Segoe Fluent Icons / Segoe MDL2 Assets).
-    private const string IcoHome = "\uE80F", IcoTiles = "\uE71D", IcoSmile = "\uE76E", IcoLayout = "\uE740", IcoRate = "\uE71E", IcoVoice = "\uE767", IcoSize = "\uE740",
+    private const string IcoHome = "\uE80F", IcoTiles = "\uE71D", IcoLayout = "\uE740", IcoRate = "\uE71E", IcoVoice = "\uE767", IcoSize = "\uE740",
         IcoEye = "\uE7B3", IcoHide = "\uED1A", IcoPlay = "\uE768", IcoWarn = "\uE7BA", IcoMin = "\uE921", IcoClose = "\uE8BB", IcoProfile = "\uE77B", IcoPrice = "\uE8EC", IcoCalc = "\uE8EF", IcoGear = "\uE713", IcoMute = "\uE74F", IcoBoost = "\uE945", IcoStop = "\uE71A", IcoWax = "\uE9D5", IcoMacro = "\uE7B8", IcoStinger = "\uE916", IcoMove = "\uE7C2", IcoTimer = "\uE823";
 
     private readonly Settings _settings;
@@ -38,7 +40,7 @@ public sealed partial class MenuWindow : Window
 
     // Alt herunder laves på ny, når der skiftes profil. Så viser menuen altid den profils tal.
     private System.Windows.Shapes.Ellipse _dot = null!;
-    private TextBlock _status = null!, _live = null!, _warnText = null!, _boostNow = null!, _fieldNow = null!, _smileyRule = null!;
+    private TextBlock _status = null!, _live = null!, _warnText = null!;
     private Outlined _tileCount = null!;
     private Button _move = null!;
     private WrapPanel _liveBox = null!;
@@ -53,7 +55,7 @@ public sealed partial class MenuWindow : Window
     private int _choosing = -1;
     private int _shownPage;
     private string _shownName = "";
-    private bool _building, _moving, _unsaved, _toggleKey = true, _profileKey = true, _priceKey = true, _boostKey = true, _stingerKey = true;
+    private bool _building, _moving, _unsaved;
 
     public MenuWindow(Settings settings, Overlay overlay, BuffReader reader, ProfileStore profiles)
     {
@@ -75,7 +77,8 @@ public sealed partial class MenuWindow : Window
         {
             if (_choosing < 0) return;
             e.Handled = true; var key = e.Key == Key.System ? e.SystemKey : e.Key == Key.ImeProcessed ? e.ImeProcessedKey : e.Key;
-            if (key == Key.Escape) StopChoosing(); else ChooseKey(KeyInterop.VirtualKeyFromKey(key));
+            int code = KeyInterop.VirtualKeyFromKey(key), held = (int)Keyboard.Modifiers & 7;
+            if (key == Key.Escape) StopChoosing(); else if (_choosing < FirstHot) ChooseKey(code); else if (!Hotkeys.IsHeld(code)) ChooseKey(Hotkeys.Make(code, held)); // Ctrl, Alt og Shift alene venter på den næste
         };
         PreviewMouseDown += (_, e) =>
         {
@@ -90,84 +93,63 @@ public sealed partial class MenuWindow : Window
         {
             var h = new WindowInteropHelper(this).Handle;
             HwndSource.FromHwnd(h)!.AddHook(OnMessage);
-            // Kan en tast ikke bruges, er den optaget af et andet program. Så skal menuen heller ikke love den.
-            _toggleKey = Settings.TestMode || RegisterHotKey(h, HotkeyToggle, ModNoRepeat, VkF7);
-            _profileKey = Settings.TestMode || RegisterHotKey(h, HotkeyProfile, ModNoRepeat, VkF6);
-            _priceKey = Settings.TestMode || RegisterHotKey(h, HotkeyPrices, ModNoRepeat, VkF10);
-            _boostKey = Settings.TestMode || RegisterHotKey(h, HotkeyBoost, ModNoRepeat, VkF8);
-            _stingerKey = Settings.TestMode || RegisterHotKey(h, HotkeyStinger, ModNoRepeat, VkF9);
-            if (!_toggleKey || !_profileKey || !_priceKey || !_boostKey || !_stingerKey) Build();
+            TakeKeys(); ShowKeys();
         };
         FloatingWindow.PlaceChanged += () => _unsaved = true;
         Closing += (_, _) =>
         {
-            tick.Stop();
-            var h = new WindowInteropHelper(this).Handle;
-            UnregisterHotKey(h, HotkeyToggle); UnregisterHotKey(h, HotkeyProfile); UnregisterHotKey(h, HotkeyPrices); UnregisterHotKey(h, HotkeyBoost); UnregisterHotKey(h, HotkeyStinger);
-            Prices?.Close(); _turner.Dispose(); _overlay.AutoStinger.Dispose(); if (_unsaved) { _unsaved = false; _settings.Save(); _profiles.Save(_settings); }
+            tick.Stop(); _fetching?.Cancel(); _signing?.Cancel();
+            FreeKeys();
+            Prices?.Close(); _turner.Dispose(); foreach (var m in _overlay.Macros) m.Dispose(); if (_unsaved) { _unsaved = false; _settings.Save(); _profiles.Save(_settings); }
         };
     }
 
     private void Build()
     {
         Icon = LoadImage(_settings.Blue ? "apollo_blue" : "apollo");
-        _pages.Clear(); _chips.Clear(); _marks.Clear(); _heads.Clear(); _cards.Clear(); _bodies.Clear(); _powers = null; _zoom = _width = _height = null;
+        _pages.Clear(); _keyTexts.Clear(); _choosing = -1; _turnText = null; _hotText = null; Array.Clear(_turnKeys); Array.Clear(_hotKeys); _chips.Clear(); _marks.Clear(); _heads.Clear(); _cards.Clear(); _lamps.Clear(); _docks.Clear(); _openHotkeys = null; _channels = null; _bodies.Clear(); _powers = null; _zoom = _width = _height = null;
         _page = new ContentControl { Focusable = false };
         _dot = new() { Width = 12, Height = 12, VerticalAlignment = VerticalAlignment.Center, Stroke = Tile.Frozen(0x16, 0x22, 0x2B), StrokeThickness = 1.5 };
-        _status = Label("", 16, FontWeights.Bold); _live = Label("", 14.5); _warnText = Label("", 14, FontWeights.Bold); _boostNow = Label("", 15); _fieldNow = Label("", 14);
-        _smileyRule = Label("", 15, FontWeights.Bold); _tileCount = new MenuText("", 14) { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 4, 6, 0) }; _liveBox = new();
+        _status = Label("", 16, FontWeights.Bold); _live = Label("", 14.5); _warnText = Label("", 14, FontWeights.Bold);
+        _tileCount = new MenuText("", 14) { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 4, 6, 0) }; _liveBox = new();
 
         _move = TextButton("", ToggleMove);
-        _boost = new BigButton(this, ToggleBoost); _boostLines.Clear(); _boostList = null; _boostState = ""; _fieldPick = _fieldLive = null; _wax = _macro = null; _stingerGo = null; _stingerText = null; _timerRows = null; _timerLines.Clear();
+        _boost = new BigButton(this, ToggleBoost); _boostLines.Clear(); _boostList = null; _boostState = ""; _fieldPick = _fieldLive = null; _wax = _macro = null; Array.Clear(_stingerGo); Array.Clear(_stingerText); _timerRows = null; _timerLines.Clear();
         _warnMove = TextButton("Move menu", MoveAway);
         _moveLens = TextButton("", ToggleMove);
-        _warn = WarningBar();
+        _warn = WarningBar(); _news = NewsBar(); _again = AgainBar(); ShowAgain(); _updateText = null; _updateGo = null;
 
-        var nav = new StackPanel { Margin = new Thickness(8, 0, 8, 0) };
-        var brand = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(2, 11, 0, 5) };
-        brand.Children.Add(new Image { Source = LoadImage(_settings.Blue ? "apollo_blue" : "apollo"), Width = 50, Height = 50 });
-        var name = new MenuText("Apollo", 31, FontWeights.Black) { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(9, 8, 0, 0) };
-        brand.Children.Add(name);
-        var note = _note = new MenuText("", 10.5, edge: 0.17) { VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(5, 0, 0, 10) }; brand.Children.Add(note);
-        nav.Children.Add(brand);
-        // Delt op efter, hvad man vil: se noget i spillet, tælle noget eller få besked.
-        AddPage(nav, IcoHome, "Home", HomePage);
-        Section(nav, "ON SCREEN");
-        AddPage(nav, IcoTiles, "Tiles", TilesPage);
-        AddPage(nav, IcoRate, "Zoom", ZoomPage);
-        AddPage(nav, IcoSize, "Sizes", SizesPage);
-        Section(nav, "TRACKERS");
-        AddPage(nav, IcoBoost, "Boost", BoostPage);
-        AddPage(nav, IcoWax, "Wax", PuffPage);
-        AddPage(nav, IcoMacro, "Macro", MacroPage);
-        AddPage(nav, IcoTimer, "Timers", TimersPage);
-        AddPage(nav, IcoStinger, "Hotbar macro", StingerPage);
-        Section(nav, "ALERTS");
-        AddPage(nav, IcoWarn, "Incoming", IncomingPage);
-        AddPage(nav, IcoVoice, "Voice", VoicePage);
-        AddPage(nav, IcoSmile, "Smiley", SmileyPage);
-        Section(nav, "MORE");
-        AddPage(nav, IcoPrice, "Values", ValuesPage);
-        AddPage(nav, IcoProfile, "Profiles", ProfilesPage);
-        AddPage(nav, IcoGear, "Miscellaneous", MiscPage);
+        // Fanerne for den del, man er i. De øvrige er der også, men kan ikke ses.
+        var tabs = _tabs = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Left };
+        _groups.Clear(); _rights.Clear(); _right = new ContentControl { Focusable = false, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+        // Hver række i bikagen på forsiden er én del, og de samme fire dele står nederst på alle sider.
+        AddPage(tabs, "Home", "Home", HomePage);
+        for (int i = 0; i < Parts.Length; i++) foreach (var card in Parts[i].Cards) if (MakePage(card.Page) is { } make) AddPage(tabs, Parts[i].Name, card.Page, make);
+        _account = null; if (Pro.Offered) AddPage(tabs, "Settings", "Account", AccountPage); else AddPage(tabs, "Settings", "Updates", UpdatesPage);
+        var strip = _strip = new Grid { Height = 34, Margin = new Thickness(18, 10, 18, 0) }; strip.Children.Add(tabs); strip.Children.Add(_right);
 
-        var side = new DockPanel { LastChildFill = false };
-        DockPanel.SetDock(nav, Dock.Top);
-        side.Children.Add(nav);
+        // Nederst: de fire dele med forsiden i midten.
+        var comb = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, 10) };
+        for (int i = 0; i < Parts.Length; i++) { if (i == 2) comb.Children.Add(GroupCell("Home", null)); comb.Children.Add(GroupCell(Parts[i].Name, Parts[i].Glyph)); }
 
-        var caption = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 10, 12, 0) };
-        caption.Children.Add(CaptionButton(IcoMin, "Minimize", () => WindowState = WindowState.Minimized));
-        caption.Children.Add(CaptionButton(IcoClose, "Close Apollo", Close));
+        // Øverst: hvad Apollo ser lige nu, og hvilken hive den er sat til.
+        var state = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center }; _status.Margin = new Thickness(9, 3, 0, 0); state.Children.Add(_dot); state.Children.Add(_status);
+        var stateBox = new Cut { Shape = CutShape.Ends, Depth = 11, Child = state, Background = Card, Height = 32, Padding = new Thickness(18, 0, 20, 0), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(18, 0, 0, 0) };
+        var name = new StackPanel { Orientation = Orientation.Horizontal };
+        name.Children.Add(new MenuText("APOLLO", 25, FontWeights.Black) { Margin = new Thickness(0, 4, 0, 0) });
+        _note = new MenuText("", 11, edge: 0.17) { VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(6, 0, 0, 5) }; name.Children.Add(_note);
+        var hive = TextButton("", AskHive); var hiveName = HiveName(_settings.Hive, 22); hiveName.Children.OfType<TextBlock>().Single().Foreground = Theme.KeyInk; hive.Content = hiveName; hive.Padding = new Thickness(18, 3, 18, 3); hive.Height = 32; hive.Margin = new Thickness(0, 0, 8, 0); hive.ToolTip = "Switch hive";
+        System.Windows.Automation.AutomationProperties.SetName(hive, "Switch hive"); WindowChrome.SetIsHitTestVisibleInChrome(hive, true);
+        var caption = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 14, 0) };
+        caption.Children.Add(hive); caption.Children.Add(CaptionButton(IcoMin, "Minimize", () => WindowState = WindowState.Minimized)); caption.Children.Add(CaptionButton(IcoClose, "Close Apollo", Close));
+        var head = new Grid { Height = 48 }; head.Children.Add(stateBox); head.Children.Add(new Cut { Shape = CutShape.Ends, Depth = 12, Child = name, Background = Theme.Board, BorderBrush = Theme.Key, BorderThickness = new Thickness(1.5), Height = 36, Padding = new Thickness(22, 0, 18, 0), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false }); head.Children.Add(caption);
 
         // Den sorte bikage, maskerne eller brugerens eget billede bagved det hele.
-        var root = _root = new Grid();
-        ShowBackground();
-        root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(196) });
-        root.ColumnDefinitions.Add(new ColumnDefinition());
-        _page.Margin = new Thickness(12, 46, 14, 14);
-        Grid.SetColumn(_page, 1); Grid.SetColumn(caption, 1);
-        root.Children.Add(new Border { Background = Theme.Board, Opacity = Theme.Glass, BorderBrush = Theme.Line, BorderThickness = new Thickness(0, 0, 1.5, 0) });
-        root.Children.Add(side); root.Children.Add(_page); root.Children.Add(caption);
+        var root = _root = new Grid(); ShowBackground();
+        var foot = new Grid { Height = 104 }; foot.Children.Add(new Border { Background = Theme.Board, Opacity = 0.8, BorderBrush = Theme.Line, BorderThickness = new Thickness(0, 1.5, 0, 0), Height = 64, VerticalAlignment = VerticalAlignment.Bottom }); foot.Children.Add(comb);
+        _page.Margin = new Thickness(18, 9, 18, 0);
+        var frame = new DockPanel(); DockPanel.SetDock(head, Dock.Top); DockPanel.SetDock(strip, Dock.Top); DockPanel.SetDock(foot, Dock.Bottom); frame.Children.Add(head); frame.Children.Add(strip); frame.Children.Add(foot); frame.Children.Add(_page);
+        root.Children.Add(frame);
         Content = _picking ? HiveScreen() : root;
         // De to slags hive har ikke lige mange sider, så den findes på navnet.
         (_pages.Find(p => System.Windows.Automation.AutomationProperties.GetName(p) == _shownName) ?? _pages[0]).IsChecked = true;
@@ -176,36 +158,44 @@ public sealed partial class MenuWindow : Window
 
     // ---------- Sider ----------
 
+    /// <summary>En celle på forsiden og siden bag den.</summary>
+    private sealed record HomeCard(string Page, string Glyph, string Sub);
+    /// <summary>De fire dele. Hver anden række på forsiden er rykket en halv celle, så de passer ind i hinanden.</summary>
+    private static readonly (string Name, string Glyph, HomeCard[] Cards)[] Parts =
+    [
+        ("On screen", IcoTiles, [new("Tiles", IcoTiles, "Your buffs"), new("Zoom", IcoRate, "Big numbers"), new("Boost", IcoBoost, "Honey made"), new("Timers", IcoTimer, "Dispensers")]),
+        ("Alerts", IcoVoice, [new("Incoming", IcoWarn, "Big signs"), new("Voice", IcoVoice, "Talks to you")]),
+        ("Items", IcoMacro, [new("Wax", IcoWax, "Counts wax"), new("Macro", IcoMacro, "What you got"), new("Hotbar macro", IcoPlay, "Presses slots"), new("Values", IcoPrice, "Sticker prices")]),
+        ("Settings", IcoGear, [new("Sizes", IcoSize, "How big it is"), new("Profiles", IcoProfile, "Your setups"), new("Miscellaneous", IcoGear, "Theme, hotkeys")]),
+    ];
+    private Func<UIElement>? MakePage(string name) => name switch
+    {
+        "Tiles" => TilesPage, "Zoom" => ZoomPage, "Boost" => BoostPage, "Timers" => TimersPage, "Sizes" => SizesPage, "Incoming" => IncomingPage, "Voice" => VoicePage, "Wax" => PuffPage, "Macro" => MacroPage,
+        "Hotbar macro" => StingerPage, "Values" => ValuesPage, "Profiles" => ProfilesPage, "Miscellaneous" => MiscPage, _ => null
+    };
+
     private UIElement HomePage()
     {
-        var page = new StackPanel();
-        var status = new StackPanel { Orientation = Orientation.Horizontal };
-        _status.Margin = new Thickness(10, 3, 0, 0);
-        status.Children.Add(_dot); status.Children.Add(_status);
-        var statusCard = CardOf(status); statusCard.HorizontalAlignment = HorizontalAlignment.Left; statusCard.Margin = new Thickness(0, 0, 0, 8);
-        // Hvilken hive Apollo er sat til, og et klik til at skifte.
-        var hive = TextButton("", AskHive); var hiveName = HiveName(_settings.Hive, 24); hiveName.Children.OfType<TextBlock>().Single().Foreground = Tile.Frozen(0x16, 0x22, 0x2B); hive.Content = hiveName; /* mørk tekst på den gule knap i alle temaer */ hive.Margin = new Thickness(0, 0, 0, 8); hive.ToolTip = "Switch hive";
-        System.Windows.Automation.AutomationProperties.SetName(hive, "Switch hive");
-        var top = new DockPanel { LastChildFill = false }; DockPanel.SetDock(hive, Dock.Right); top.Children.Add(hive); top.Children.Add(statusCard);
-        page.Children.Add(top);
-
-        // Alt, der kan slås til og fra, samlet ét sted.
-        var cards = new UniformGrid { Columns = 4, Margin = new Thickness(-3) };
-        foreach (var p in Powers) cards.Children.Add(PowerCard(p));
-        page.Children.Add(Board("Turn on and off", cards));
+        // Hver side har én celle. Et klik åbner den, og den lille knap i cellen slår den til og fra. Lyser cellen, er den slået til.
+        var page = new StackPanel(); page.Children.Add(_warn); page.Children.Add(_again); page.Children.Add(_news);
+        const double wide = 112, high = 127, gap = 4; int most = Parts.Max(p => p.Cards.Length); var comb = new Canvas { Width = most * (wide + gap) - gap, Height = (Parts.Length - 1) * (high * 0.75 + gap) + high };
+        for (int y = 0; y < Parts.Length; y++) for (int i = 0; i < Parts[y].Cards.Length; i++)
+        {
+            var cell = CellFor(Parts[y].Cards[i]); cell.Width = wide; cell.Height = high; Canvas.SetLeft(cell, (i + y % 2 * 0.5) * (wide + gap)); /* hver anden række er rykket en halv celle, også når den er kortere */ Canvas.SetTop(cell, y * (high * 0.75 + gap)); comb.Children.Add(cell);
+        }
+        _live.TextWrapping = TextWrapping.Wrap; _live.Margin = new Thickness(0, 3, 0, 1);
+        var seen = new DockPanel(); var seenTitle = Heading("What I see right now"); seenTitle.Margin = new Thickness(0, 0, 0, 5); DockPanel.SetDock(seenTitle, Dock.Top); seen.Children.Add(seenTitle);
+        var demo = PowerSwitch(Powers.Single(p => p.Page == "Demo"), "Mini", "Demo with fake numbers"); demo.HorizontalAlignment = HorizontalAlignment.Left; demo.Margin = new Thickness(0, 7, 0, 0); DockPanel.SetDock(demo, Dock.Bottom); seen.Children.Add(demo); seen.Children.Add(Scroll(_liveBox));
+        var both = new DockPanel { Margin = new Thickness(0, 4, 0, 0) }; DockPanel.SetDock(comb, Dock.Left); both.Children.Add(comb);
+        both.Children.Add(new Cut { Child = seen, Depth = 18, Background = Card, BorderBrush = Theme.Line, BorderThickness = new Thickness(1.5), Padding = new Thickness(16, 12, 8, 11), Margin = new Thickness(14, 0, 0, 0), Height = comb.Height });
+        page.Children.Add(both);
         // Knappen alene var svær at forstå, så den har sin egen række med en forklaring, der skifter, mens man flytter.
         var place = new DockPanel(); _move.MinWidth = 140; _move.VerticalAlignment = VerticalAlignment.Center; (_move.Parent as Panel)?.Children.Remove(_move); DockPanel.SetDock(_move, Dock.Right); place.Children.Add(_move);
+        var keys = TextButton("Hotkeys", ShowHotkeys); keys.VerticalAlignment = VerticalAlignment.Center; DockPanel.SetDock(keys, Dock.Right); place.Children.Add(keys);
         var hand = Glyph(IcoMove, 24, Ink); hand.Margin = new Thickness(0, 0, 12, 0); DockPanel.SetDock(hand, Dock.Left); place.Children.Add(hand);
         _moveTitle = Label("", 16, FontWeights.Bold); _moveText = Label("", 14); _moveText.TextWrapping = TextWrapping.Wrap; _moveText.Margin = new Thickness(0, 1, 10, 0);
         var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 3, 0, 0) }; words.Children.Add(_moveTitle); words.Children.Add(_moveText); place.Children.Add(words);
-        var moveCard = CardOf(place); moveCard.Margin = new Thickness(0, 9, 0, 0); page.Children.Add(moveCard); ShowMove();
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(-6, 7, 0, 9) };
-        row.Children.Add(TextButton(_priceKey ? "Values (F10)" : "Values", () => ShowPrices(""))); row.Children.Add(TextButton("Calculator", ShowCalculator));
-        page.Children.Add(row);
-        page.Children.Add(_warn);
-
-        _live.TextWrapping = TextWrapping.Wrap; _live.Margin = new Thickness(0, 3, 0, 1);
-        page.Children.Add(Board("What I see right now", CardOf(_liveBox)));
+        var moveCard = CardOf(place); moveCard.Margin = new Thickness(0, 8, 0, 4); page.Children.Add(moveCard); ShowMove();
         return Scroll(page);
     }
 
@@ -220,36 +210,95 @@ public sealed partial class MenuWindow : Window
 
     private UIElement TilesPage()
     {
-        var grid = new UniformGrid { Columns = 3, Margin = new Thickness(-2, -2, 2, -2) };
-        var all = new List<(string Id, ToggleButton Box)>();
-        foreach (var (id, label) in Catalog.BuffsFor(_settings.Hive).Select(b => (b.Id, b.Label)).Concat(Catalog.CountersFor(_settings.Hive).Select(c => (c.Id, c.Label))))
+        UniformGrid Four() => new() { Columns = 4, Margin = new Thickness(-2, -2, 2, -2) };
+        var grid = Four(); var petals = Four(); var all = new List<(string Id, ToggleButton Box)>();
+        // Bladene er der 13 af, og næsten ingen bruger dem, så de har deres egen knap. I hvid hive er to af dem vigtige.
+        bool Petal(string id) => Catalog.PetalIds.Contains(id) && !(_settings.White && (id is "whitepetal" or "blackpetal"));
+        ToggleButton Pick(string id, string label, bool on, Action<bool> set)
         {
             var content = new StackPanel { Orientation = Orientation.Horizontal };
-            content.Children.Add(IconImage(id, 28));
-            var text = Label(label, 15, FontWeights.Bold); text.Margin = new Thickness(8, 3, 0, 0); text.VerticalAlignment = VerticalAlignment.Center;
+            var much = Label("", 11, FontWeights.Bold); much.Foreground = Brushes.White; var bigger = new Border { Child = much, Background = Brushes.Black, CornerRadius = new CornerRadius(4), Padding = new Thickness(3, 1, 3, 0), Margin = new Thickness(-4, 0, -4, -5), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom }; content.Children.Add(new Grid { Children = { IconImage(id, 28), bigger } });
+            var text = Label(label, label.Length > 13 ? 13 : 15, FontWeights.Bold); text.Margin = new Thickness(7, 3, 0, 0); text.VerticalAlignment = VerticalAlignment.Center;
             content.Children.Add(text);
-            var box = new ToggleButton { Content = content, IsChecked = !_settings.Hidden.Contains(id), Style = (Style)Resources["Pick"], Margin = new Thickness(2) };
+            var box = new ToggleButton { Content = content, IsChecked = on, Style = (Style)Resources["Pick"], Margin = new Thickness(2) };
             System.Windows.Automation.AutomationProperties.SetName(box, label);
-            box.Click += (_, _) => { if (box.IsChecked == true) _settings.Hidden.Remove(id); else _settings.Hidden.Add(id); Changed(); };
-            all.Add((id, box));
-            grid.Children.Add(box);
+            box.Click += (_, _) => { set(box.IsChecked == true); Changed(); }; void Sized() { int size = _settings.SizeOf(id); bigger.Visibility = size == 100 ? Visibility.Collapsed : Visibility.Visible; much.Text = (size / 100.0).ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) + "x"; } Sized(); box.MouseRightButtonUp += (_, e) => { e.Handled = true; int size = TileGrid.Next(_settings.SizeOf(id)); if (size == 100) _settings.TileSizes.Remove(id); else _settings.TileSizes[id] = size; Sized(); Changed(); }; // kun den her flise bliver større
+            return box;
+        }
+        foreach (var (id, label) in Catalog.TilesFor(_settings.Hive).Select(b => (b.Id, b.Label)).Concat(Catalog.CountersFor(_settings.Hive).Select(c => (c.Id, c.Label))))
+        {
+            var box = Pick(id, label, !_settings.Hidden.Contains(id), on => { if (on) _settings.Hidden.Remove(id); else _settings.Hidden.Add(id); });
+            all.Add((id, box)); (Petal(id) ? petals : grid).Children.Add(box);
+        }
+        // En blandet hive kan også bruge fliser fra de to andre. En, der hører til i dem begge, står kun ét sted.
+        var others = new StackPanel { Tag = "others" }; var had = new HashSet<string>();
+        others.Children.Add(Hint("Do you have a mixed hive? Pick any tile here, and Apollo looks for it too."));
+        foreach (string hive in Catalog.Hives.Where(h => h != _settings.Hive))
+        {
+            var more = Four(); more.Margin = new Thickness(-2, 2, 2, 4);
+            foreach (var (id, label) in Catalog.OtherBuffs(_settings.Hive).Where(b => Catalog.Fits(b.Hive, hive)).Select(b => (b.Id, b.Label)).Concat(Catalog.OtherCounters(_settings.Hive).Where(c => Catalog.Fits(c.Hive, hive)).Select(c => (c.Id, c.Label))))
+                if (had.Add(id)) more.Children.Add(Pick(id, label, _settings.Others.Contains(id), on => { if (on) _settings.Others.Add(id); else _settings.Others.Remove(id); }));
+            var name = HiveName(hive, 22); name.Margin = new Thickness(2, 6, 0, 2); others.Children.Add(name); others.Children.Add(more);
+        }
+        void Petals()
+        {
+            bool show = all.Any(t => Catalog.PetalIds.Contains(t.Id) && _settings.Hidden.Contains(t.Id));
+            foreach (var (id, box) in all) if (Catalog.PetalIds.Contains(id)) { box.IsChecked = show; if (show) _settings.Hidden.Remove(id); else _settings.Hidden.Add(id); }
+            Changed();
         }
         void SetAll(Func<string, bool> on)
         {
             foreach (var (id, box) in all) { box.IsChecked = on(id); if (on(id)) _settings.Hidden.Remove(id); else _settings.Hidden.Add(id); }
             Changed();
         }
-        var move = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(-6, 0, 0, 4) };
-        move.Children.Add(TextButton("All", () => SetAll(_ => true)));
-        move.Children.Add(TextButton("Boost only", () => SetAll(Catalog.BoostSet.Contains)));
-        move.Children.Add(_moveTiles = TextButton(_moving ? "Lock in place" : "Move tiles", ToggleMove));
-        move.Children.Add(TextButton("Put tiles back", () => { _overlay.Regroup(); Changed(); }));
-        _tileCount.Margin = new Thickness(10, 4, 0, 0); move.Children.Add(_tileCount);
-        var page = new StackPanel(); page.Children.Add(move);
-        page.Children.Add(Hint("Press Move tiles and drag one tile to move only that one. Drag \"Move all\" to move the rest. Double-click a tile to put it back."));
-        page.Children.Add(Slide("Tile background", 0, 100, 5, _settings.TileBack, v => v == 0 ? "see-through" : $"{v:0}%", v => _settings.TileBack = v));
+        var page = new StackPanel(); page.Children.Add(Hint("Click a buff to show it on your screen. Click it again to hide it. Right-click it to make only that one bigger: 1.25x, 1.5x, 2x and back to normal."));
+        var quick = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(-6, 4, 0, 5) };
+        quick.Children.Add(TextButton("All", () => SetAll(_ => true)));
+        quick.Children.Add(TextButton("Boost only", () => SetAll(id => Catalog.BoostSet.Contains(id) && (id != "whitepetal" || _settings.Hive == Catalog.White))));
+        _tileCount.Margin = new Thickness(10, 4, 0, 0); quick.Children.Add(_tileCount); page.Children.Add(quick);
         page.Children.Add(grid);
+        var every = TextButton("All petals on or off", Petals); every.HorizontalAlignment = HorizontalAlignment.Left; every.Margin = new Thickness(0, 2, 0, 5);
+        page.Children.Add(Fold(all.Any(t => Petal(t.Id) && !_settings.Hidden.Contains(t.Id)), "Petals from blooms", "Close petals", every, petals));
+        page.Children.Add(Fold(_settings.Others.Count > 0, "Tiles from other hives", "Close other hives", others));
+        // Hvor de står, og hvordan de ser ud, har sin egen del.
+        page.Children.Add(Heading("Where they are"));
+        var place = new DockPanel(); var back = TextButton("Put tiles back", () => { _overlay.Regroup(); Changed(); }); _moveTiles = TextButton(_moving ? "Lock in place" : "Move tiles", ToggleMove);
+        foreach (var b in new[] { back, _moveTiles }) { b.VerticalAlignment = VerticalAlignment.Center; DockPanel.SetDock(b, Dock.Right); place.Children.Add(b); }
+        var how = Label("Press Move tiles, then drag a tile with your mouse. Drag \"Move all\" to move them together.", 14); how.TextWrapping = TextWrapping.Wrap; how.VerticalAlignment = VerticalAlignment.Center; how.Margin = new Thickness(0, 3, 6, 1); place.Children.Add(how); page.Children.Add(CardOf(place));
+        page.Children.Add(Slide("Tile background", 0, 100, 5, _settings.TileBack, v => v == 0 ? "see-through" : $"{v:0}%", v => _settings.TileBack = v));
+        page.Children.Add(Fold("Change buff times", "Hide buff times", BuffTimes()));
         return PowerBoard("Tiles", page);
+    }
+
+    /// <summary>Nogle hives gør buffs kortere eller længere, og det kan ikke ses på ikonet. Her skriver man selv, hvor længe de varer.</summary>
+    private UIElement BuffTimes()
+    {
+        var all = new StackPanel(); var fields = new List<Action>(); var grid = new UniformGrid { Columns = 2, Margin = new Thickness(-2, 0, -2, 0) };
+        all.Children.Add(Hint("Does a buff last shorter or longer in your hive? Type how many seconds it lasts when it is full. Leave it empty to use the normal time."));
+        var rows = Catalog.BuffsFor(_settings.Hive, _settings.Others).Where(b => b.CanTime && !b.Petal).Select(b => (b.Id, b.Label, b.Normal, Icon: b.Id)).Append((Catalog.AllPetals, "All petals", Catalog.Buffs.First(b => b.ByShape).Normal, "bluepetal"));
+        foreach (var (id, label, normal, icon) in rows)
+        {
+            var row = new DockPanel(); string usual = normal > 0 ? $"{normal:0}" : "";
+            var unit = Label("s", 15, FontWeights.Bold); unit.VerticalAlignment = VerticalAlignment.Center; unit.Margin = new Thickness(5, 3, 2, 0); DockPanel.SetDock(unit, Dock.Right); row.Children.Add(unit);
+            var type = new TextBox { Width = 58, FontSize = 15, MaxLength = 6, Padding = new Thickness(6, 3, 6, 2), VerticalAlignment = VerticalAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center, TextAlignment = TextAlignment.Right, ToolTip = normal > 0 ? $"Normal: {usual} seconds" : "Apollo does not know this time. Type it, and the tile counts down." };
+            System.Windows.Automation.AutomationProperties.SetName(type, "Seconds " + label); DockPanel.SetDock(type, Dock.Right); row.Children.Add(type);
+            void Show() { bool own = _settings.BuffTimes.TryGetValue(id, out double mine); type.Text = own ? mine.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture) : usual; type.FontWeight = own ? FontWeights.ExtraBold : FontWeights.Normal; type.ClearValue(Control.BorderBrushProperty); type.ClearValue(Control.BorderThicknessProperty); }
+            void Save()
+            {
+                string text = type.Text.Trim().TrimEnd((char)115).Trim().Replace((char)44, (char)46);
+                if (text == "" || text == usual) _settings.BuffTimes.Remove(id);
+                else if (double.TryParse(text, System.Globalization.NumberStyles.AllowDecimalPoint, System.Globalization.CultureInfo.InvariantCulture, out double seconds) && seconds is >= 1 and <= 3600) _settings.BuffTimes[id] = Math.Round(seconds, 1);
+                else { type.BorderBrush = Tile.Frozen(0xE5, 0x3E, 0x4C); type.BorderThickness = new Thickness(2); return; }
+                Show(); Changed();
+            }
+            type.LostKeyboardFocus += (_, _) => Save(); type.KeyDown += (_, e) => { if (e.Key == System.Windows.Input.Key.Enter) { e.Handled = true; Save(); } else if (e.Key == System.Windows.Input.Key.Escape) { e.Handled = true; Show(); } };
+            var picture = IconImage(icon, 26); DockPanel.SetDock(picture, Dock.Left); row.Children.Add(picture);
+            var name = Label(label, 14.5, FontWeights.Bold); name.VerticalAlignment = VerticalAlignment.Center; name.Margin = new Thickness(8, 3, 0, 0); row.Children.Add(name);
+            Show(); fields.Add(Show); var card = CardOf(row); card.Margin = new Thickness(2); card.Padding = new Thickness(8, 4, 8, 4); grid.Children.Add(card);
+        }
+        all.Children.Add(grid);
+        var back = TextButton("Use normal times", () => { _settings.BuffTimes.Clear(); foreach (var show in fields) show(); Changed(); }); back.HorizontalAlignment = HorizontalAlignment.Left; back.Margin = new Thickness(0, 7, 0, 3); all.Children.Add(back);
+        return all;
     }
 
     /// <summary>Alt, der har en størrelse, samlet ét sted.</summary>
@@ -259,11 +308,11 @@ public sealed partial class MenuWindow : Window
         // Bredde og højde bruges sjældent, så de ligger under More options.
         _width = Slide("Width", 20, 300, 1, _settings.RateWidth, v => $"{v:0}", v => _settings.RateWidth = (int)v);
         _height = Slide("Height", 10, 60, 1, _settings.RateHeight, v => $"{v:0}", v => _settings.RateHeight = (int)v);
-        var page = new StackPanel();
+        var page = new StackPanel(); StackPanel left = new(), right = new(); page.Children.Add(Two(left, right));
         void Group(string title, params UIElement[] rows)
         {
-            page.Children.Add(Heading(title));
-            foreach (var row in rows) page.Children.Add(row);
+            var side = title is "Tiles" or "Zoom" ? left : right; side.Children.Add(Heading(title));
+            foreach (var row in rows) side.Children.Add(row);
         }
         Group("Tiles",
             Slide("Tile size", 50, 160, 2, _settings.TileSize, v => $"{v:0}", v => _settings.TileSize = v),
@@ -281,12 +330,10 @@ public sealed partial class MenuWindow : Window
             Slide("Boost window", 50, 200, 10, _settings.BoostSize, v => $"{v:0}%", v => _settings.BoostSize = v));
         Group("Trackers",
             Slide("Wax window", 50, 200, 10, _settings.WaxSize, v => $"{v:0}%", v => _settings.WaxSize = v),
-            Slide("Macro window", 50, 200, 10, _settings.MacroSize, v => $"{v:0}%", v => _settings.MacroSize = v),
+            Slide("Item counter window", 50, 200, 10, _settings.MacroSize, v => $"{v:0}%", v => _settings.MacroSize = v),
             Slide("Timers window", 50, 200, 10, _settings.TimerSize, v => $"{v:0}%", v => _settings.TimerSize = v));
-        Group("Smiley",
-            Slide("Smiley signal", 50, 200, 10, _settings.BannerSize, v => $"{v:0}%", v => _settings.BannerSize = v));
         page.Children.Add(More(Heading("Honey + pollen field"), _width, _height));
-        return Board("Sizes", Scroll(page));
+        return Page("Sizes", Scroll(page));
     }
 
     /// <summary>Skyderne på Sizes-siden, hvis den er bygget.</summary>
@@ -388,26 +435,27 @@ public sealed partial class MenuWindow : Window
     /// <summary>Blå og hvid hive: de store beskeder på skærmen, lige før stjernen og Coconut Combo kommer.</summary>
     private UIElement IncomingPage()
     {
-        var page = new StackPanel();
+        // Hver besked har sin egen del med det, der hører til den.
+        var page = new StackPanel(); page.Children.Add(Hint("Big signs in the middle of your screen, so you don't miss it."));
         if (!_settings.Blue && !_settings.White)
         {
-            page.Children.Add(Switch("Make Dark Flames at X-Flame", _settings.SignalDark, v => _settings.SignalDark = v));
-            page.Children.Add(Heading("When"));
-            page.Children.Add(Slide("X-Flame at count", 15, 24, 1, _settings.DarkAt, v => $"{v:0}/25", v => _settings.DarkAt = (int)v));
-            page.Children.Add(Slide("Size", 50, 200, 10, _settings.SignalSize, v => $"{v:0}%", v => _settings.SignalSize = v));
-            var try0 = TextButton("Show it now", () => _overlay.TestSignal()); try0.HorizontalAlignment = HorizontalAlignment.Left; try0.Margin = new Thickness(0, 6, 0, 4); page.Children.Add(try0);
-            page.Children.Add(Hint("Get your Dark Scythe ready when you see it. When it says NOW, the X-Flame is there: hit the flames with the scythe, and they turn into Dark Flames."));
-            return PowerBoard("Incoming", page);
+            page.Children.Add(Heading("Dark Flames")); page.Children.Add(Switch("Make Dark Flames after X-Flame", _settings.SignalDark, v => _settings.SignalDark = v));
+            page.Children.Add(Slide("Seconds after X-Flame", 0, 8, 1, _settings.DarkWait, v => $"{v:0} s", v => _settings.DarkWait = (int)v));
+            page.Children.Add(Hint("It comes when the flames are ready. Hit them all with your Dark Scythe."));
         }
-        page.Children.Add(_settings.White ? Switch("Gummy Star incoming", _settings.SignalGummy, v => _settings.SignalGummy = v) : Switch("Pop Star incoming", _settings.SignalPop, v => _settings.SignalPop = v));
-        page.Children.Add(Switch("Coconut incoming", _settings.SignalCoconut, v => _settings.SignalCoconut = v));
-        page.Children.Add(Heading("When"));
-        if (!_settings.White) page.Children.Add(StarAt("Pop Star at count"));
-        page.Children.Add(Slide("Coconut at count", 20, 39, 1, _settings.VoiceCoconutAt, v => $"{v:0}/40", v => _settings.VoiceCoconutAt = (int)v));
-        page.Children.Add(Slide("Size", 50, 200, 10, _settings.SignalSize, v => $"{v:0}%", v => _settings.SignalSize = v));
-        var show = TextButton("Show it now", () => _overlay.TestSignal()); show.HorizontalAlignment = HorizontalAlignment.Left; show.Margin = new Thickness(0, 6, 0, 4); page.Children.Add(show);
-        if (_settings.White) page.Children.Add(Hint("The game shows no number on Gummy Star, so Apollo tells you when its cooldown is over and it can come again."));
-        page.Children.Add(Hint("The voice uses the same counts. Turn the voice on or off on the Voice page."));
+        else
+        {
+            page.Children.Add(Heading(_settings.White ? "Gummy Star" : "Pop Star"));
+            page.Children.Add(_settings.White ? Switch("Gummy Star incoming", _settings.SignalGummy, v => _settings.SignalGummy = v) : Switch("Pop Star incoming", _settings.SignalPop, v => _settings.SignalPop = v));
+            page.Children.Add(_settings.White ? Hint("The game shows no number on Gummy Star, so Apollo tells you when its cooldown is over and it can come again.") : StarAt("Pop Star at count"));
+            page.Children.Add(Heading("Coconut")); page.Children.Add(Switch("Coconut incoming", _settings.SignalCoconut, v => _settings.SignalCoconut = v));
+            page.Children.Add(Slide("Coconut at count", 20, 39, 1, _settings.VoiceCoconutAt, v => $"{v:0}/40", v => _settings.VoiceCoconutAt = (int)v));
+        }
+        page.Children.Add(Heading("Golden Cogmower in Robo Bear Challenge")); page.Children.Add(Switch("Golden Cogmower can spawn", _settings.SignalCog, v => _settings.SignalCog = v));
+        page.Children.Add(Hint("The sign stays for the whole round in every round where one can spawn:\nonce in round 3, 4 or 6, once in 12, 14 or 16, and once in 21 or 22.\nLook in Clover, Pineapple, Pumpkin and Mountain Top."));
+        page.Children.Add(Heading("The signs")); page.Children.Add(Slide("Size", 50, 200, 10, _settings.SignalSize, v => $"{v:0}%", v => _settings.SignalSize = v));
+        var show = TextButton("Test the sign", () => _overlay.TestSignal()); show.HorizontalAlignment = HorizontalAlignment.Left; show.Margin = new Thickness(0, 6, 0, 4); page.Children.Add(show);
+        page.Children.Add(Hint("The voice can say these too. Turn that on or off on the Voice page."));
         return PowerBoard("Incoming", page);
     }
 
@@ -418,56 +466,86 @@ public sealed partial class MenuWindow : Window
     {
         var page = new StackPanel();
         page.Children.Add(Slide("Volume", 1, 100, 1, _settings.VoiceVolume, v => v <= 5 ? $"{v:0}% (almost silent)" : $"{v:0}%", v => _settings.VoiceVolume = v));
-        var hear = TextButton("Test the voice", () => _overlay.Speaker.Say(_settings.Blue ? Speaker.PopStar : _settings.White ? Speaker.GummyStar : Speaker.Precision)); hear.HorizontalAlignment = HorizontalAlignment.Left; hear.Margin = new Thickness(0, 5, 0, 1);
+        void Hear() => _overlay.Speaker.Say(_settings.Blue ? Speaker.PopIncoming : _settings.White ? Speaker.GummyIncoming : Speaker.Precision);
+        page.Children.Add(Heading("Who should talk?"));
+        var voices = new UniformGrid { Columns = 3, Margin = new Thickness(-2, 0, -2, 4) };
+        foreach (var (id, name, about) in Speaker.Voices)
+        {
+            var both = new StackPanel(); both.Children.Add(Label(name, 16, FontWeights.Bold)); both.Children.Add(Label(about, 12.5));
+            var box = new RadioButton { Content = both, GroupName = "voice", IsChecked = _settings.VoiceName == id, Style = (Style)Resources["Choice"], Margin = new Thickness(2) };
+            System.Windows.Automation.AutomationProperties.SetName(box, "Voice " + name);
+            box.Checked += (_, _) => { _settings.VoiceName = id; Changed(); Hear(); }; // så hører man den med det samme
+            voices.Children.Add(box);
+        }
+        page.Children.Add(voices);
+        var hear = TextButton("Test the voice", Hear); hear.HorizontalAlignment = HorizontalAlignment.Left; hear.Margin = new Thickness(0, 5, 0, 1);
         page.Children.Add(hear);
         page.Children.Add(Heading("Say it when"));
         bool blue = _settings.Blue; bool white = _settings.White; string star = blue ? "Pop Star" : white ? "Gummy Star" : "Scorching Star", brief = blue || white ? star : "Scorch"; var clips = Speaker.StarOf(_settings.Hive);
-        if (!blue) page.Children.Add(Switch("Precision is about to end", _settings.VoicePrecision, v => _settings.VoicePrecision = v));
+        if (!blue) page.Children.Add(Switch("Precision is about to end", _settings.VoicePrecision, v => _settings.VoicePrecision = v)); if ((!blue && !white) || _settings.Others.Contains(Catalog.Rage.Id)) page.Children.Add(Switch("Rage x4 is about to end", _settings.VoiceRage, v => _settings.VoiceRage = v));
         page.Children.Add(Switch("Coconut combo incoming", _settings.VoiceCoconut, v => _settings.VoiceCoconut = v));
         page.Children.Add(Switch(brief + " incoming", _settings.VoiceIncoming, v => _settings.VoiceIncoming = v));
         page.Children.Add(Switch(star + " starts", _settings.VoiceStar, v => _settings.VoiceStar = v));
         page.Children.Add(Switch(star + " is about to end", _settings.VoiceStarEnding, v => _settings.VoiceStarEnding = v));
+        bool red = !blue && !white;
+        if (red)
+        {
+            page.Children.Add(Switch("X-Flame incoming", _settings.VoiceFlame, v => _settings.VoiceFlame = v));
+            page.Children.Add(Switch("Make Dark Flames after X-Flame", _settings.VoiceDark, v => _settings.VoiceDark = v));
+        }
         if (blue)
         {
             page.Children.Add(Switch("Bubble Bombs incoming", _settings.VoiceBombs, v => _settings.VoiceBombs = v));
             page.Children.Add(Switch("Diamond Drain incoming", _settings.VoiceDrain, v => _settings.VoiceDrain = v));
             page.Children.Add(Switch("Balloon Aura is full", _settings.VoiceAura, v => _settings.VoiceAura = v));
         }
+        page.Children.Add(Switch("Golden Cogmower can spawn", _settings.VoiceCog, v => _settings.VoiceCog = v));
         var tune = new StackPanel();
         tune.Children.Add(Slide("Warn before end", 3, 30, 1, _settings.VoiceSeconds, v => $"{v:0} sec", v => _settings.VoiceSeconds = (int)v));
         tune.Children.Add(Slide("Coconut combo at count", 20, 39, 1, _settings.VoiceCoconutAt, v => $"{v:0}/40", v => _settings.VoiceCoconutAt = (int)v));
         if (!white) tune.Children.Add(StarAt(brief + " at count"));
+        if (red) tune.Children.Add(Slide("X-Flame at count", 10, 24, 1, _settings.VoiceFlameAt, v => $"{v:0}/25", v => _settings.VoiceFlameAt = (int)v));
+        if (red) tune.Children.Add(Slide("Dark Flames after X-Flame", 0, 8, 1, _settings.DarkWait, v => $"{v:0} s", v => _settings.DarkWait = (int)v));
         var tries = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(-6, 6, 0, 0) };
         if (!blue) tries.Children.Add(TextButton("Test Precision", () => _overlay.Speaker.Say(Speaker.Precision)));
         tries.Children.Add(TextButton("Test Coconut", () => _overlay.Speaker.Say(Speaker.CoconutIncoming)));
         tries.Children.Add(TextButton("Test incoming", () => _overlay.Speaker.Say(clips.Comes)));
+        tries.Children.Add(TextButton("Test Cogmower", () => _overlay.Speaker.Say(Speaker.Cog)));
         tries.Children.Add(TextButton("Test " + star, () => _overlay.Speaker.Say(clips.Begins)));
         var more = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(-6, 6, 0, 0) };
-        more.Children.Add(TextButton("Test Bubble Bombs", () => _overlay.Speaker.Say(Speaker.Bombs)));
-        more.Children.Add(TextButton("Test Diamond Drain", () => _overlay.Speaker.Say(Speaker.Drain)));
-        more.Children.Add(TextButton("Test Balloon Aura", () => _overlay.Speaker.Say(Speaker.AuraFull)));
+        if (blue)
+        {
+            more.Children.Add(TextButton("Test Bubble Bombs", () => _overlay.Speaker.Say(Speaker.Bombs)));
+            more.Children.Add(TextButton("Test Diamond Drain", () => _overlay.Speaker.Say(Speaker.Drain)));
+            more.Children.Add(TextButton("Test Balloon Aura", () => _overlay.Speaker.Say(Speaker.AuraFull)));
+        }
+        else if (red)
+        {
+            more.Children.Add(TextButton("Test X-Flame", () => _overlay.Speaker.Say(Speaker.XFlame)));
+            more.Children.Add(TextButton("Test Dark Flames", () => _overlay.Speaker.Say(Speaker.DarkFlames))); more.Children.Add(TextButton("Test Rage", () => _overlay.Speaker.Say(Speaker.Rage)));
+        }
         if (blue) page.Children.Add(More(tune, Heading("Hear it"), tries, more));
-        else page.Children.Add(More(Switch("Repeat Precision every 3 seconds", _settings.VoicePrecisionRepeat, v => _settings.VoicePrecisionRepeat = v), tune, Heading("Hear it"), tries));
+        else page.Children.Add(More(Switch("Repeat Precision every 3 seconds", _settings.VoicePrecisionRepeat, v => _settings.VoicePrecisionRepeat = v), tune, Heading("Hear it"), tries, more));
         return PowerBoard("Voice", page);
     }
 
     /// <summary>Et felt pr. tema med temaets egne farver.</summary>
     private UIElement ThemePicker()
     {
-        var grid = new UniformGrid { Columns = 5, Margin = new Thickness(-2, 0, -2, 0) };
+        var grid = new UniformGrid { Columns = 3, Margin = new Thickness(-2, 0, -2, 0) };
         var own = new StackPanel { Visibility = _settings.Theme == Theme.OwnId ? Visibility.Visible : Visibility.Collapsed }; Border? ownDot = null;
         ImageBrush Small(string id) => new(Scenes.Thumb(id)) { Stretch = Stretch.UniformToFill, AlignmentX = AlignmentX.Right };
-        foreach (var t in Theme.All.Append(Theme.Own))
+        void Offer(UniformGrid to, Theme.Palette t)
         {
             var dot = new Border { Width = 20, Height = 22, CornerRadius = new CornerRadius(5), BorderThickness = new Thickness(1.5), BorderBrush = new SolidColorBrush(Theme.Parse(t.Line)), Background = Small(t.Id) };
             var text = Label(t.Name, 13, FontWeights.Bold); text.Margin = new Thickness(5, 2, 0, 0); text.VerticalAlignment = VerticalAlignment.Center;
-            var row = new StackPanel { Orientation = Orientation.Horizontal };
-            row.Children.Add(dot); row.Children.Add(text); if (t.Id == Theme.OwnId) ownDot = dot;
+            var row = new StackPanel { Orientation = Orientation.Horizontal }; row.Children.Add(dot); row.Children.Add(text); if (t.Id == Theme.OwnId) ownDot = dot;
             var box = new RadioButton { Content = row, GroupName = "theme", IsChecked = Theme.Current.Id == t.Id, Style = (Style)Resources["Choice"], Margin = new Thickness(2) };
             System.Windows.Automation.AutomationProperties.SetName(box, "Theme " + t.Name);
             box.Checked += (_, _) => { _settings.Theme = t.Id; Theme.Use(_settings); ShowBackground(); own.Visibility = t.Id == Theme.OwnId ? Visibility.Visible : Visibility.Collapsed; Changed(); };
-            grid.Children.Add(box);
+            to.Children.Add(box);
         }
+        foreach (var t in Theme.All.Append(Theme.Own)) Offer(grid, t);
         void Mix(Action set) { set(); Theme.Use(_settings); ownDot!.Background = Small(Theme.OwnId); ShowBackground(); }
         static string Color(double h) => new[] { "red", "orange", "yellow", "lime", "green", "mint", "cyan", "blue", "deep blue", "purple", "pink", "rose" }[(int)Math.Round(h / 30) % 12];
         own.Children.Add(Slide("Color", 0, 355, 5, _settings.OwnHue, Color, v => Mix(() => _settings.OwnHue = (int)v)));
@@ -490,52 +568,6 @@ public sealed partial class MenuWindow : Window
         return wrap;
     }
 
-    private UIElement SmileyPage()
-    {
-        var page = new StackPanel();
-        page.Children.Add(Switch("Only when a Smiley is on the field", _settings.SmileyOnField, v => _settings.SmileyOnField = v));
-        if (_settings.White) page.Children.Add(Switch("Only while Gummy Star is active", _settings.SmileyGummyStar, v => _settings.SmileyGummyStar = v));
-        if (_settings.Blue) page.Children.Add(Switch("Only while Pop Star is active", _settings.SmileyPopStar, v => _settings.SmileyPopStar = v));
-        var seen = new StackPanel { Orientation = Orientation.Horizontal }; (_fieldNow.Parent as Panel)?.Children.Remove(_fieldNow);
-        seen.Children.Add(new Image { Source = SmileyWindow.Picture(), Width = 26, Height = 26, Margin = new Thickness(0, 0, 9, 0) }); _fieldNow.VerticalAlignment = VerticalAlignment.Center; seen.Children.Add(_fieldNow);
-        page.Children.Add(CardOf(seen));
-
-        var auto = new StackPanel();
-        auto.Children.Add(Slide("Pollen boost", 2, 100, 1, _settings.SmileyBoost, v => $"x{v:0}", v => _settings.SmileyBoost = (int)v));
-        _boostNow.TextWrapping = TextWrapping.Wrap; _boostNow.Margin = new Thickness(0, 3, 0, 1);
-        auto.Children.Add(CardOf(_boostNow));
-        var autoBox = new StackPanel();
-        autoBox.Children.Add(auto);
-
-        var needs = new StackPanel();
-        needs.Children.Add(Slide("Inspire", 0, 10, 1, _settings.SmileyInspire, Need, v => _settings.SmileyInspire = (int)v));
-        if (!_settings.Blue) needs.Children.Add(Slide("Precision", 0, 10, 1, _settings.SmileyPrecision, Need, v => _settings.SmileyPrecision = (int)v));
-        needs.Children.Add(Slide("Focus", 0, 10, 1, _settings.SmileyFocus, Need, v => _settings.SmileyFocus = (int)v));
-        if (_settings.Blue) needs.Children.Add(Slide("Blue Boost", 0, 10, 1, _settings.SmileyBlueBoost, Need, v => _settings.SmileyBlueBoost = (int)v));
-        if (!_settings.White) needs.Children.Add(Slide(_settings.Blue ? "Pop count" : "Scorch count", 0, 30, 1, _settings.SmileyScorch, v => v == 0 ? "off" : $"{v:0}+", v => _settings.SmileyScorch = (int)v));
-        var ownBox = needs;
-
-        var modes = new UniformGrid { Columns = 2, Margin = new Thickness(-2, 0, -2, 2) };
-        void Mode(string text, bool isAuto)
-        {
-            var box = new RadioButton { Content = Label(text, 15, FontWeights.Bold), GroupName = "smiley", IsChecked = _settings.SmileyAuto == isAuto, Style = (Style)Resources["Choice"], Margin = new Thickness(2) };
-            System.Windows.Automation.AutomationProperties.SetName(box, text);
-            box.Checked += (_, _) => { _settings.SmileyAuto = isAuto; Show(); Changed(); };
-            modes.Children.Add(box);
-        }
-        void Show()
-        {
-            autoBox.Visibility = _settings.SmileyAuto ? Visibility.Visible : Visibility.Collapsed;
-            ownBox.Visibility = _settings.SmileyAuto ? Visibility.Collapsed : Visibility.Visible;
-        }
-        Mode("Total pollen boost", true); Mode("My own rule", false); Show();
-        page.Children.Add(autoBox); page.Children.Add(ownBox);
-        _smileyRule.TextWrapping = TextWrapping.Wrap; _smileyRule.Margin = new Thickness(0, 3, 0, 1);
-        page.Children.Add(CardOf(_smileyRule));
-        page.Children.Add(More(Heading("Light up by"), modes, Hint(_settings.Blue ? "Counts Inspire, Baby Love, Blue Boost, Balloon Aura, Bear Morph, Pollen Mark and Pop Star, on blue flowers. Pop Star can grow to x4.5, but it is always counted as x2." : _settings.White ? "Counts Inspire, Baby Love, White Boost, Balloon Aura, Bear Morph and Pollen Mark, on white flowers. Gummy Star can grow to x2, but it is not counted, because the game does not show how big it is." : "Counts Inspire, Baby Love, Red Boost, Flame Heat, Bear Morph, Pollen Mark and Scorching Star, on red flowers. The star can grow to x5, but it is always counted as x2.")));
-        return PowerBoard("Smiley", page);
-    }
-
     /// <summary>Prisvinduet, hvis det er åbent.</summary>
     internal PriceWindow? Prices { get; private set; }
 
@@ -550,19 +582,22 @@ public sealed partial class MenuWindow : Window
         field.KeyDown += (_, e) => { if (e.Key == Key.Enter) { e.Handled = true; ShowPrices(field.Text); } };
         DockPanel.SetDock(show, Dock.Right); row.Children.Add(show); row.Children.Add(field);
         page.Children.Add(CardOf(row));
-        page.Children.Add(Hint("Try \"snow cub\" or \"toy drum\"." + (_priceKey ? " In the game: press F10." : "")));
+        page.Children.Add(KeyHint(() => "Try \"snow cub\" or \"toy drum\"." + (KeyOf(Hot.Prices) is { } key ? $" In the game: press {key}." : "")));
         page.Children.Add(Heading("Add things up"));
         var calculator = TextButton("Open calculator", ShowCalculator); calculator.HorizontalAlignment = HorizontalAlignment.Left; calculator.Margin = new Thickness(0, 2, 0, 4);
         page.Children.Add(calculator);
         page.Children.Add(Hint("Your things go under Offering, theirs under Looking For. Write full names: \"bear bee\", not \"bbv\"."));
         page.Children.Add(Hint("Live from bssmvalues.com. Their rules say you must be 18 or older."));
-        return Board("Values", page);
+        return Page("Values", page);
     }
 
     private bool _calculated;
 
-    internal void ShowPrices(string text) { if (Prices is { } open) open.Search(text); else OpenPrices(text, false); }
-    internal void ShowCalculator() { if (Prices is { } open) open.Calculate(); else OpenPrices("", true); }
+    internal void ShowPrices(string text) { Unhide(); if (Prices is { } open) open.Search(text); else OpenPrices(text, false); }
+    internal void ShowCalculator() { Unhide(); if (Prices is { } open) open.Calculate(); else OpenPrices("", true); }
+
+    /// <summary>F7 har gemt prisvinduet, men nu bliver der bedt om det.</summary>
+    private void Unhide() { if (Prices is { IsVisible: false } away) away.Show(); }
 
     private void OpenPrices(string text, bool calculator)
     {
@@ -572,7 +607,7 @@ public sealed partial class MenuWindow : Window
     }
 
     /// <summary>F10: åbn prisvinduet dér, hvor man slap, eller luk det igen.</summary>
-    internal void TogglePrices() { if (Prices is { } open) open.Close(); else OpenPrices("", _calculated); }
+    internal void TogglePrices() { if (Prices is { IsVisible: false } away) away.Show(); else if (Prices is { } open) open.Close(); else OpenPrices("", _calculated); }
 
     /// <summary>45° turn: to taster, som brugeren selv vælger.</summary>
     private UIElement TurnPart()
@@ -584,7 +619,7 @@ public sealed partial class MenuWindow : Window
             int side = i; string way = side == 0 ? "Turn left" : "Turn right";
             var row = new DockPanel();
             var clear = TextButton("Clear", () => { StopChoosing(); SetTurnKey(side, 0); _turnText!.Text = TurnHelp; }); System.Windows.Automation.AutomationProperties.SetName(clear, "Clear " + way.ToLowerInvariant());
-            var pick = _turnKeys[side] = TextButton("", () => { _choosing = side; _turner.Pause = true; _turnText!.Text = "Press a key or a mouse side button now. Esc: cancel."; ShowTurnKeys(); }); pick.MinWidth = 150;
+            var pick = _turnKeys[side] = TextButton("", () => { StopChoosing(); _choosing = side; _turner.Pause = true; FreeKeys(); _turnText!.Text = "Press a key or a mouse side button now. Esc: cancel."; ShowTurnKeys(); }); pick.MinWidth = 150;
             DockPanel.SetDock(clear, Dock.Right); DockPanel.SetDock(pick, Dock.Right);
             row.Children.Add(clear); row.Children.Add(pick);
             var name = Label(way, 16, FontWeights.Bold); name.VerticalAlignment = VerticalAlignment.Center; name.Margin = new Thickness(0, 3, 0, 0);
@@ -599,7 +634,7 @@ public sealed partial class MenuWindow : Window
     /// <summary>Et bogstav eller tegn drejer også, mens man chatter, så det siger vi kun, når det er relevant.</summary>
     private string TurnHelp => CameraTurn.Name(_settings.TurnLeftKey).Length == 1 || CameraTurn.Name(_settings.TurnRightKey).Length == 1
         ? "Careful: that key also turns the camera while you chat."
-        : "Click a box, then press your key. Best: a mouse side button.";
+        : "Turns your camera 45° in the game with one key. Click a box, then press your key. Best: a mouse side button.";
 
     private void ShowTurnKeys()
     {
@@ -614,13 +649,14 @@ public sealed partial class MenuWindow : Window
     private void StopChoosing()
     {
         if (_choosing < 0) return;
-        _choosing = -1; _turner.Pause = false; if (_turnText is not null) _turnText.Text = TurnHelp; ShowTurnKeys();
+        _choosing = -1; _turner.Pause = false; TakeKeys(); if (_turnText is not null) _turnText.Text = TurnHelp; ShowTurnKeys(); ShowKeys();
     }
 
     internal void ChooseKey(int key)
     {
         if (_choosing < 0) return;
-        if (CameraTurn.Refuse(key) is { } no) { _turnText!.Text = no; return; }
+        if (_choosing >= FirstHot) { ChooseHotkey(_choosing - FirstHot, key); return; }
+        if ((CameraTurn.Refuse(key) ?? (_settings.Keys.Contains(key) ? "Apollo uses that one. Pick another." : null)) is { } no) { _turnText!.Text = no; return; }
         int side = _choosing; StopChoosing(); SetTurnKey(side, key); _turnText!.Text = TurnHelp;
     }
 
@@ -633,13 +669,88 @@ public sealed partial class MenuWindow : Window
         Changed();
     }
 
+    // ---------- Genvejstaster ----------
+    // _choosing er 0 og 1 for 45° turn og herfra for genvejstasterne.
+    private const int FirstHot = 2;
+    private readonly bool[] _keyTaken = new bool[Hotkeys.Names.Length];
+    private readonly Button[] _hotKeys = new Button[Hotkeys.Names.Length];
+    private readonly List<Action> _keyTexts = [];
+    private TextBlock? _hotText;
+
+    /// <summary>Beder Windows om tasterne. Er en optaget af et andet program, lover menuen den heller ikke.</summary>
+    private void TakeKeys()
+    {
+        FreeKeys(); var h = new WindowInteropHelper(this).Handle;
+        for (int i = 0; i < _keyTaken.Length; i++) { int k = _settings.Keys[i]; _keyTaken[i] = k != 0 && !Settings.TestMode && h != IntPtr.Zero && !RegisterHotKey(h, FirstHotkey + i, ModNoRepeat | Hotkeys.Held(k), Hotkeys.Key(k)); }
+    }
+
+    /// <summary>Slipper dem igen, også mens der vælges en ny. Ellers ville et tryk på F8 starte et boost i stedet for at blive valgt.</summary>
+    private void FreeKeys() { var h = new WindowInteropHelper(this).Handle; if (h != IntPtr.Zero && !Settings.TestMode) for (int i = 0; i < _keyTaken.Length; i++) UnregisterHotKey(h, FirstHotkey + i); }
+
+    internal void Do(Hot what)
+    {
+        if (what == Hot.Profile) NextProfile(); else if (what == Hot.Prices) TogglePrices(); else if (what == Hot.Boost) ToggleBoost(); else if (what == Hot.Macro) ToggleStinger(0); else if (what == Hot.Macro2) ToggleStinger(1); else if (what == Hot.Tiles) ToggleAll();
+    }
+
+    /// <summary>Navnet på tasten, eller null, når der ikke er en, der virker.</summary>
+    private string? KeyOf(Hot what) => _settings.Keys[(int)what] is var k && k != 0 && !_keyTaken[(int)what] ? Hotkeys.Name(k) : null;
+    private string InBrackets(Hot what) => KeyOf(what) is { } k ? $" ({k})" : "";
+    /// <summary>En tekst, der nævner en tast, og som skal skrives om, når tasten bliver ændret.</summary>
+    private void KeyText(Action write) { _keyTexts.Add(write); write(); }
+    private UIElement KeyHint(Func<string> text) { var t = Label("", 14); t.TextWrapping = TextWrapping.Wrap; t.Margin = new Thickness(0, 3, 0, 1); KeyText(() => t.Text = text()); return CardOf(t); }
+
+    private UIElement HotkeyPart()
+    {
+        var page = new StackPanel(); page.Children.Add(Heading("Hotkeys"));
+        for (int i = 0; i < Hotkeys.Names.Length; i++)
+        {
+            int n = i; var row = new DockPanel();
+            var clear = TextButton("Clear", () => { StopChoosing(); SetHotkey(n, 0); }); System.Windows.Automation.AutomationProperties.SetName(clear, "Clear " + Hotkeys.Names[n].ToLowerInvariant());
+            var pick = _hotKeys[n] = TextButton("", () => { StopChoosing(); _choosing = FirstHot + n; _turner.Pause = true; FreeKeys(); ShowKeys(); _hotText!.Text = "Press the new key now. You can hold Ctrl, Alt or Shift with it. Esc: cancel."; }); pick.MinWidth = 150;
+            DockPanel.SetDock(clear, Dock.Right); DockPanel.SetDock(pick, Dock.Right); row.Children.Add(clear); row.Children.Add(pick);
+            var name = Label(Hotkeys.Names[n], 16, FontWeights.Bold); name.VerticalAlignment = VerticalAlignment.Center; name.Margin = new Thickness(0, 3, 0, 0); row.Children.Add(name); page.Children.Add(CardOf(row));
+        }
+        _hotText = Label("", 14); _hotText.TextWrapping = TextWrapping.Wrap; _hotText.Margin = new Thickness(0, 3, 0, 1); page.Children.Add(CardOf(_hotText));
+        var normal = TextButton("Use normal hotkeys", () => { StopChoosing(); _settings.Keys = Hotkeys.Normal; DropTurn(); TakeKeys(); ShowKeys(); Changed(); }); normal.HorizontalAlignment = HorizontalAlignment.Left; normal.Margin = new Thickness(0, 6, 0, 3); page.Children.Add(normal);
+        ShowKeys(); return page;
+    }
+
+    private void ShowKeys()
+    {
+        for (int i = 0; i < _hotKeys.Length; i++)
+            if (_hotKeys[i] is { } b) { b.Content = _choosing == FirstHot + i ? "Press a key ..." : Hotkeys.Name(_settings.Keys[i]); System.Windows.Automation.AutomationProperties.SetName(b, Hotkeys.Names[i] + " key: " + b.Content); }
+        if (_hotText is not null && _choosing < FirstHot)
+        {
+            var taken = Enumerable.Range(0, _keyTaken.Length).Where(i => _keyTaken[i]).Select(i => Hotkeys.Name(_settings.Keys[i])).ToArray();
+            _hotText.Text = taken.Length == 0 ? "Click a box, then press your key. Pick one that no other program uses." : $"Another program is using {string.Join(" and ", taken)}. Pick another.";
+        }
+        foreach (var write in _keyTexts) write();
+    }
+
+    private void ChooseHotkey(int n, int hot)
+    {
+        if ((Hotkeys.Refuse(hot) ?? (hot == _settings.TurnLeftKey || hot == _settings.TurnRightKey ? "You use that one for 45° turn. Pick another." : null)) is { } no) { _hotText!.Text = no; return; }
+        _choosing = -1; _turner.Pause = false; SetHotkey(n, hot);
+    }
+
+    private void SetHotkey(int n, int hot)
+    {
+        // Har en anden af Apollos egne den allerede, bytter de to.
+        var keys = (int[])_settings.Keys.Clone(); int other = hot == 0 ? -1 : Array.IndexOf(keys, hot); if (other >= 0) keys[other] = keys[n];
+        keys[n] = hot; _settings.Keys = keys; TakeKeys(); ShowKeys(); Changed();
+    }
+
+    /// <summary>En tast kan ikke både dreje kameraet og være genvejstast.</summary>
+    private void DropTurn() { if (_settings.Keys.Contains(_settings.TurnLeftKey)) _settings.TurnLeftKey = 0; if (_settings.Keys.Contains(_settings.TurnRightKey)) _settings.TurnRightKey = 0; }
+
     /// <summary>45° turn og alle indstillingerne, samlet ét sted.</summary>
     private UIElement MiscPage()
     {
         var page = new StackPanel();
-        page.Children.Add(TurnPart());
-        page.Children.Add(Heading("Theme"));
-        page.Children.Add(ThemePicker());
+        var left = new StackPanel(); left.Children.Add(TurnPart());
+        var right = new StackPanel(); page.Children.Add(Two(left, right)); var hot = (Panel)Fold("Change hotkeys", "Hide hotkeys", HotkeyPart()); var open = (Button)hot.Children[0]; hot.Children.Remove(open); left.Children.Add(open); page.Children.Add(hot); _openHotkeys = () => { if (hot.Children[0].Visibility != Visibility.Visible) open.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent)); else ((FrameworkElement)hot.Children[0]).BringIntoView(); }; // knappen står i spalten, og tasterne får hele bredden
+        right.Children.Add(Heading("Theme"));
+        right.Children.Add(ThemePicker());
         page.Children.Add(Heading("Background"));
         var pictures = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(-6, 0, 0, 0) };
         pictures.Children.Add(TextButton("Your own picture", ChooseBackground));
@@ -649,12 +760,12 @@ public sealed partial class MenuWindow : Window
         page.Children.Add(pictures); page.Children.Add(scenes);
         page.Children.Add(HelpPhotos());
         var look = new StackPanel();
-        look.Children.Add(Slide("Visibility", 30, 100, 5, _settings.Opacity * 100, v => $"{v:0}%", v => _settings.Opacity = v / 100));
-        look.Children.Add(Slide("Turn orange on at", 0, 50, 5, _settings.WarnPercent, v => v == 0 ? "never" : $"{v:0}%", v => _settings.WarnPercent = v));
+        look.Children.Add(Slide("How clear the tiles are", 30, 100, 5, _settings.Opacity * 100, v => $"{v:0}%", v => _settings.Opacity = v / 100));
+        look.Children.Add(Slide("Turn orange when this much is left", 0, 50, 5, _settings.WarnPercent, v => v == 0 ? "never" : $"{v:0}%", v => _settings.WarnPercent = v));
         var reset = TextButton("Put everything back in place", () => { _overlay.ResetPlaces(); Prices?.Close(); _settings.PriceLeft = _settings.PriceTop = null; Changed(); });
         reset.HorizontalAlignment = HorizontalAlignment.Left; reset.Margin = new Thickness(0, 6, 0, 0);
-        page.Children.Add(More(Heading("Tiles"), look, Heading("Hive"), HivePicker(), Switch("Ask for my hive when Apollo opens", _settings.AskHive, v => _settings.AskHive = v), Heading("More"), Switch("Hide tiles when the buff is not active", _settings.HideInactive, v => _settings.HideInactive = v), reset, Heading("How 45° turn works"), Hint("Each time you press your key, Apollo presses the game's own camera key once. It only works while Roblox is in front. Hotbar macro is the only other part that presses a key. Everything else in Apollo only reads the screen."), Heading("Made with"), MadeWith()));
-        return Board("Miscellaneous", Scroll(page));
+        page.Children.Add(More( Heading("Tiles"), look, Heading("Hive"), HivePicker(), Switch("Ask for my hive every time Apollo opens", _settings.AskHive, v => _settings.AskHive = v), Heading("More"), Switch("Hide tiles when the buff is not active", _settings.HideInactive, v => _settings.HideInactive = v), reset, Heading("How 45° turn works"), Hint("Each time you press your key, Apollo presses the game's own camera key once. It only works while Roblox is in front. Hotbar macro is the only other part that presses a key. Everything else in Apollo only reads the screen."), Heading("Made with"), MadeWith()));
+        return Page("Miscellaneous", Scroll(page));
     }
 
     /// <summary>Hjælpebilleder, ét ad gangen: hvilke bier der bedst kan lide hvilken frugt, hvilken wax der passer til hvilket beequip, og hvem der skal have Presents først.</summary>
@@ -690,7 +801,7 @@ public sealed partial class MenuWindow : Window
 
     internal void PickHive(string hive)
     {
-        _picking = false; _settings.UseHive(hive);
+        _picking = false; _settings.UseHive(hive); _settings.HivePicked = true;
         Theme.Use(_settings); _overlay.PlaceAll(); Build();
     }
 
@@ -742,11 +853,11 @@ public sealed partial class MenuWindow : Window
         {
             bool last = _settings.Hive == hive; var colors = Theme.All.First(t => t.Id == (hive == Catalog.White ? Plain.White : hive));
             var stack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            stack.Children.Add(HiveLogo(hive, 144));
-            stack.Children.Add(new MenuText(HiveTitle(hive), 34, FontWeights.Black) { HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 14, 0, 0) });
-            stack.Children.Add(new MenuText(last ? "Last used" : " ", 16) { HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 2, 0, 0) });
+            stack.Children.Add(HiveLogo(hive, 116));
+            stack.Children.Add(new MenuText(HiveTitle(hive), 34, FontWeights.Black) { HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 10, 0, 0) });
+            stack.Children.Add(new MenuText(last && _settings.HivePicked ? "Last used" : " ", 16) { HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 2, 0, 0) });
             // Enter og Esc tager den, man brugte sidst.
-            var card = new Button { Content = stack, Style = (Style)Resources["Big"], Width = 236, Height = 290, Margin = new Thickness(9, 0, 9, 0), IsDefault = last, IsCancel = last, Background = new SolidColorBrush(Theme.Parse(last ? colors.Card : colors.Board)) };
+            var card = new Button { Content = stack, Style = (Style)Resources["HiveCell"], Width = 248, Height = 286, Margin = new Thickness(4, 0, 4, 0), IsDefault = last, IsCancel = last, Background = new SolidColorBrush(Theme.Parse(last ? colors.Card : colors.Board)) };
             System.Windows.Automation.AutomationProperties.SetName(card, "Pick " + HiveTitle(hive));
             card.Click += (_, _) => PickHive(hive);
             cards.Children.Add(card);
@@ -754,7 +865,7 @@ public sealed partial class MenuWindow : Window
         var middle = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         middle.Children.Add(new MenuText("Pick your hive", 44, FontWeights.Black) { HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 0, 0, 18) });
         middle.Children.Add(cards);
-        middle.Children.Add(new MenuText("You can switch any time on the Home page", 17) { HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 20, 0, 0) });
+        middle.Children.Add(new MenuText("Apollo remembers it. You can switch any time at the top of the menu", 17) { HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 20, 0, 0) });
         var caption = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 10, 12, 0) };
         caption.Children.Add(CaptionButton(IcoMin, "Minimize", () => WindowState = WindowState.Minimized));
         caption.Children.Add(CaptionButton(IcoClose, "Close Apollo", Close));
@@ -822,8 +933,8 @@ public sealed partial class MenuWindow : Window
         field.TextChanged += (_, _) => { _profileName!.Text = _profiles.All[_profiles.Active].Name = ProfileStore.Clean(field.Text, "Profile"); _unsaved = true; };
         edit.Children.Add(field);
         page.Children.Add(CardOf(edit));
-        page.Children.Add(Hint("Everything you change is saved in the profile. Export makes a file for a friend, with your background picture in it." + (_profileKey ? " In the game: press F6 for the next profile." : "")));
-        return Board("Profiles", Scroll(page));
+        page.Children.Add(KeyHint(() => "Everything you change is saved in the profile. Export makes a file for a friend, with your background picture in it." + (KeyOf(Hot.Profile) is { } key ? $" In the game: press {key} for the next profile." : "")));
+        return Page("Profiles", Scroll(page));
     }
 
     private TextBlock? _profileName;
@@ -921,38 +1032,48 @@ public sealed partial class MenuWindow : Window
     // ---------- Tilstand ----------
 
     /// <summary>Kaldes efter enhver ændring: opdatér overlayet, menuen og gem med det samme.</summary>
+    /// <summary>Giver macroerne deres slots.</summary>
+    private void UseMacros() { for (int i = 0; i < StingerMacro.Macros; i++) { var (slots, every) = _settings.Hotbar(i); _overlay.Macros[i].Use(slots, every); } }
+
     private void Changed()
     {
         if (_pages.Count == 0 || _building) return; // menuen er stadig ved at blive bygget
         _overlay.Refresh();
         _unsaved = true; // gemmes ved næste opdatering, så en skyder ikke skriver til disken hele tiden
-        var tiles = Catalog.BuffsFor(_settings.Hive).Select(b => b.Id).Concat(Catalog.CountersFor(_settings.Hive).Select(c => c.Id)).ToList();
+        var tiles = Catalog.TilesFor(_settings.Hive).Select(b => b.Id).Concat(Catalog.CountersFor(_settings.Hive).Select(c => c.Id)).ToList();
         int total = tiles.Count, on = tiles.Count(id => !_settings.Hidden.Contains(id));
-        _tileCount.Text = $"{on} of {total} are on";
+        int more = _settings.Others.Count(id => !tiles.Contains(id)); _tileCount.Text = $"{on} of {total} are on" + (more > 0 ? $" + {more} more" : "");
         _move.Content = _moving ? "Lock in place" : "Move things";
         ShowMove(); if (_moveTiles is not null) _moveTiles.Content = _moving ? "Lock in place" : "Move tiles";
         _moveLens.Content = _moving ? "Lock in place" : "Move zoom windows";
         _turner.Use(_settings.TurnLeftKey, _settings.TurnRightKey); ShowTurnKeys();
-        _overlay.AutoStinger.Use(_settings.AutoStingerSlot, _settings.AutoStingerEvery);
+        UseMacros();
         _note.Text = "v" + Version;
+        ShowPowers();
+        UpdateStatus();
+    }
+
+    /// <summary>Alle kontakterne viser, hvad der er slået til. Kaldes også, når en side er bygget, for forsiden kan blive bygget efter resten af menuen.</summary>
+    private void ShowPowers()
+    {
         foreach (var p in Powers)
         {
             bool isOn = p.Get();
-            if (_marks.TryGetValue(p.Page, out var mark)) { mark.Visibility = isOn ? Visibility.Collapsed : Visibility.Visible; Mark(mark, false); }
+            if (_marks.TryGetValue(p.Page, out var mark)) { mark.Visibility = isOn ? Visibility.Collapsed : Visibility.Visible; }
+            if (_lamps.TryGetValue(p.Page, out var lamp)) { lamp.Tag = isOn ? "on" : "off"; }
             if (_heads.TryGetValue(p.Page, out var head)) head.IsChecked = isOn;
             if (_bodies.TryGetValue(p.Page, out var body)) body.Opacity = isOn ? 1 : 0.5;
             if (_cards.TryGetValue(p.Page, out var card))
             {
-                card.Box.IsChecked = isOn; Mark(card.Mark, isOn);
-                System.Windows.Automation.AutomationProperties.SetName(card.Box, p.Page == "Demo" && !isOn ? "Demo" : $"{p.Page} {(p.Page == "Tiles" ? "are" : "is")} {(isOn ? "on" : "off")}");
+                card.IsChecked = isOn;
+                System.Windows.Automation.AutomationProperties.SetName(card, p.Page == "Demo" && !isOn ? "Demo" : $"{p.Page} {(p.Page == "Tiles" ? "are" : "is")} {(isOn ? "on" : "off")}");
             }
         }
-        _smileyRule.Text = !_settings.ShowSmiley ? "The signal is off." : SmileyRule.Describe(_settings);
-        UpdateStatus();
     }
 
     private void UpdateStatus()
     {
+        if (Environment.TickCount64 - _proLooked > 60000) { _proLooked = Environment.TickCount64; if (_signing is null) ShowAgain(); }
         string warning = "";
         bool canMove = false;
         if (_settings.Demo) { _status.Text = "Demo: the numbers are made up"; _dot.Fill = Yellow; }
@@ -966,11 +1087,16 @@ public sealed partial class MenuWindow : Window
         else if (_reader.Covering) { _status.Text = "Roblox found"; _dot.Fill = Yellow; warning = "Something from Apollo is on top of your buffs. Click Move things and drag it away."; }
         else { _status.Text = "Roblox found"; _dot.Fill = Green; }
         if (warning.Length == 0 && _settings.Voice && _overlay.Speaker.Failed) warning = "Windows could not play the voice. Check that your speakers or headset are connected.";
+        if (FloatingWindow.AllHidden)
+        {
+            _status.Text = "Everything is hidden"; _dot.Fill = Yellow; canMove = false;
+            warning = KeyOf(Hot.Tiles) is { } key ? $"Apollo shows nothing in the game right now. Press {key} to show it again." : "Apollo shows nothing in the game right now. Restart Apollo to show it again.";
+        }
         _warnText.Text = warning; _warnMove.Visibility = canMove ? Visibility.Visible : Visibility.Collapsed;
         _warn.Visibility = warning.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
 
         var snap = _overlay.Current();
-        var active = Catalog.BuffsFor(_settings.Hive).Where(b => snap[b].Active).ToList();
+        var active = Catalog.BuffsFor(_settings.Hive, _settings.Others).Where(b => snap[b].Active).ToList();
         foreach (var b in active)
         {
             var s = snap[b];
@@ -978,11 +1104,7 @@ public sealed partial class MenuWindow : Window
             Chip(b).Text.Text = b.Label + count + (b.Duration > 0 && s.Timed ? $"  {s.Seconds:0}s" : "");
         }
         if (_turnText is not null && _choosing < 0 && _turner.Taken && _settings.TurnLeftKey + _settings.TurnRightKey > 0) _turnText.Text = "Another program is using one of your keys. Pick another.";
-        _overlay.WatchField = _shownName == "Smiley" && WindowState != WindowState.Minimized;
-        _fieldNow.Text = !_settings.SmileyOnField ? "The signal does not look for a Smiley" : _settings.Demo ? "Demo: pretends there is one" : !_reader.RobloxFound ? "Waiting for Roblox" : _reader.SmileyOnField ? "I see a Smiley right now" : "No Smiley right now";
         ShowStinger(); ShowBoost(); ShowFields(); _wax?.Show(); _macro?.Show(); ShowTimers();
-        var boost = PollenBoost.Parts(snap);
-        _boostNow.Text = "Right now: " + PollenBoost.Text(PollenBoost.Total(boost)) + (boost.Count > 0 ? "  =  " + string.Join("  ·  ", boost.Select(p => p.Label + " " + PollenBoost.Text(p.Times))) : "");
         _live.Text = _reader.RobloxFound ? "None of the buffs I know are active." : "Open Bee Swarm Simulator and keep the window visible.";
         var want = active.Count > 0 ? active.Select(b => Chip(b).Row).ToList() : [_live];
         if (!want.SequenceEqual(_liveBox.Children.Cast<UIElement>()))
@@ -1003,7 +1125,13 @@ public sealed partial class MenuWindow : Window
         return _chips[b.Id] = (row, text);
     }
 
-    private void ToggleTiles() { _settings.ShowOverlay = !_settings.ShowOverlay; Changed(); }
+    /// <summary>F7: alt på skærmen væk, eller alt frem igen. Også prisvinduet.</summary>
+    private void ToggleAll()
+    {
+        FloatingWindow.AllHidden = !FloatingWindow.AllHidden; if (FloatingWindow.AllHidden && _moving) ToggleMove();
+        if (Prices is { } prices) { if (FloatingWindow.AllHidden) prices.Hide(); else { prices.ShowActivated = false; prices.Show(); } }
+        Changed();
+    }
     /// <summary>F6: den næste profil i rækken, og forfra efter den sidste.</summary>
     internal void NextProfile() => UseProfile((_profiles.Active + 1) % _profiles.All.Count);
     private void ToggleMove() { _moving = !_moving; _overlay.Moving = _moving; Changed(); }
@@ -1016,28 +1144,18 @@ public sealed partial class MenuWindow : Window
         Top = Math.Max(area.Top / dpi + 150, area.Bottom / dpi - ActualHeight - 8);
     }
 
-    private static string Need(double v) => v == 0 ? "off" : $"x{v:0}+";
-
     private IntPtr OnMessage(IntPtr hwnd, int msg, IntPtr w, IntPtr l, ref bool handled)
     {
         if (msg != WmHotkey) return IntPtr.Zero;
         handled = true;
-        if (w.ToInt32() == HotkeyProfile) NextProfile(); else if (w.ToInt32() == HotkeyPrices) TogglePrices(); else if (w.ToInt32() == HotkeyBoost) ToggleBoost(); else if (w.ToInt32() == HotkeyStinger) ToggleStinger(); else ToggleTiles();
+        Do((Hot)(w.ToInt32() - FirstHotkey));
         return IntPtr.Zero;
     }
 
     // ---------- Byggeklodser ----------
 
-    /// <summary>Et lille OFF i sidebaren ved de sider, der er slået fra. Er alt til, er der ro.</summary>
-    private readonly Dictionary<string, Border> _marks = [];
-    private static readonly Brush OnBack = Tile.Frozen(0x3D, 0xDC, 0x72), OnInk = Tile.Frozen(0x08, 0x21, 0x0F), OffBack = Tile.Frozen(0x4A, 0x50, 0x58), OffInk = Tile.Frozen(0xE3, 0xE7, 0xEA);
-
-    private static Border NewMark(double size) => new() { Child = new TextBlock { FontSize = size, FontWeight = FontWeights.Black, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 2, 0, 0) }, Width = size * 2.9, Height = size * 1.5, CornerRadius = new CornerRadius(size * 0.75), VerticalAlignment = VerticalAlignment.Center };
-
-    private static void Mark(Border mark, bool on)
-    {
-        var text = (TextBlock)mark.Child; text.Text = on ? "ON" : "OFF"; text.Foreground = on ? OnInk : OffInk; mark.Background = on ? OnBack : OffBack;
-    }
+    /// <summary>Et lille OFF på fanen ved de sider, der er slået fra. Er alt til, er der ro.</summary>
+    private readonly Dictionary<string, TextBlock> _marks = [];
 
     /// <param name="Page">Siden, den hører til.</param>
     /// <param name="Label">Det, der står ved kontakten øverst på siden.</param>
@@ -1053,64 +1171,106 @@ public sealed partial class MenuWindow : Window
         new("Timers", IcoTimer, "Dispensers", "On screen", "Show the timers", () => _settings.ShowTimers, v => _settings.ShowTimers = v),
         new("Incoming", IcoWarn, _settings.Blue || _settings.White ? "Star, Coconut" : "Dark Flames", "On screen", "Show incoming on screen", () => _settings.ShowIncoming, v => _settings.ShowIncoming = v),
         new("Voice", IcoVoice, "Talks to you", "Voice", "Use the voice", () => _settings.Voice, v => _settings.Voice = v),
-        new("Smiley", IcoSmile, "Take it now", "Signal", "Show \"TAKE SMILEY NOW\" on screen", () => _settings.ShowSmiley, v => _settings.ShowSmiley = v),
         new("Demo", IcoPlay, "Fake numbers", "Demo", "Demo", () => _settings.Demo, v => _settings.Demo = v),
     ];
     private Power[]? _powers;
     private readonly Dictionary<string, CheckBox> _heads = [];
     private readonly Dictionary<string, UIElement> _bodies = [];
-    private readonly Dictionary<string, (ToggleButton Box, Border Mark)> _cards = [];
+    private readonly Dictionary<string, ToggleButton> _cards = [];
 
     /// <summary>En side, der kan slås til og fra. Kontakten sidder altid samme sted: øverst til højre.</summary>
     private UIElement PowerBoard(string page, UIElement body)
     {
         var p = Powers.Single(x => x.Page == page);
-        var box = _heads[page] = new CheckBox { IsChecked = p.Get(), Style = (Style)Resources["Power"], Margin = new Thickness(9, 0, 2, 0) };
+        var box = _heads[page] = new CheckBox { Content = p.Label, FontSize = 15, FontWeight = FontWeights.Bold, IsChecked = p.Get(), Style = (Style)Resources["Power"], Margin = new Thickness(9, 0, 2, 0) };
         System.Windows.Automation.AutomationProperties.SetName(box, p.Name);
         box.Click += (_, _) => { p.Set(box.IsChecked == true); Changed(); };
-        var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        right.Children.Add(new MenuText(p.Label, 15) { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 4, 0, 0) }); right.Children.Add(box);
         _bodies[page] = body; body.Opacity = p.Get() ? 1 : 0.5;
-        return Board(page == "Smiley" ? "Smiley signal" : page, Scroll(body), right);
+        return Page(page, Scroll(body), box);
     }
 
-    /// <summary>Et kort på forsiden: hele kortet er kontakten.</summary>
-    private ToggleButton PowerCard(Power p)
+    /// <summary>En lille kontakt: ON eller OFF.</summary>
+    private ToggleButton PowerSwitch(Power p, string style, string? text = null)
     {
-        var icon = Glyph(p.Glyph, 18, Ink); icon.HorizontalAlignment = HorizontalAlignment.Left; icon.VerticalAlignment = VerticalAlignment.Top;
-        var mark = NewMark(12.5); mark.HorizontalAlignment = HorizontalAlignment.Right; mark.VerticalAlignment = VerticalAlignment.Top;
-        var top = new Grid(); top.Children.Add(icon); top.Children.Add(mark);
-        var name = Label(p.Page, 17, FontWeights.Bold); name.Margin = new Thickness(0, 6, 0, 0);
-        var all = new StackPanel(); all.Children.Add(top); all.Children.Add(name);
-        all.Children.Add(Label(p.Page == "Tiles" && _toggleKey ? p.Sub + " (F7)" : p.Sub, 13));
-        var box = new ToggleButton { Content = all, Style = (Style)Resources["Card"], Margin = new Thickness(3) };
-        box.Click += (_, _) => { p.Set(!p.Get()); Changed(); };
-        _cards[p.Page] = (box, mark);
-        return box;
+        var box = new ToggleButton { Style = (Style)Resources[style], Content = text };
+        // Kontakten ligger oven på cellen. Uden Handled ville klikket også åbne siden.
+        box.Click += (_, e) => { e.Handled = true; p.Set(!p.Get()); Changed(); };
+        _cards[p.Page] = box; return box;
     }
 
-    private static void Section(Panel nav, string text) => nav.Children.Add(new MenuText(text, 11.5, FontWeights.Black, 0.26) { Paint = Theme.Sign, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(11, 5, 0, 2) });
-
-    private void AddPage(Panel nav, string glyph, string text, Func<UIElement> make)
+    /// <summary>En celle på forsiden: ikon, navn og et par ord om, hvad det er.</summary>
+    private Button CellFor(HomeCard card)
     {
-        var row = new StackPanel { Orientation = Orientation.Horizontal };
-        var icon = Glyph(glyph, 16, null); icon.Width = 22; icon.Margin = new Thickness(0, 0, 0, 3);
-        var label = new MenuText(text, 17.5) { Margin = new Thickness(9, 1, 0, 0) };
-        row.Children.Add(icon); row.Children.Add(label);
-        var line = new DockPanel { LastChildFill = false };
-        if (Powers.Any(p => p.Page == text)) { var mark = _marks[text] = NewMark(11.5); mark.Margin = new Thickness(0, 0, 0, 3); DockPanel.SetDock(mark, Dock.Right); line.Children.Add(mark); }
-        line.Children.Add(row);
-        var button = new RadioButton { Content = line, GroupName = "nav", Style = (Style)Resources["Nav"], Margin = new Thickness(0, 0, 0, 1) };
+        // Teksten har ingen farve selv. Den får cellens, så den kan læses, både når den lyser, og når den ikke gør.
+        TextBlock Words(string text, double size, FontWeight weight, double top) => new() { Text = text, FontSize = size, FontWeight = weight, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, top, 0, 0) };
+        var icon = Glyph(card.Glyph, 21, null); icon.HorizontalAlignment = HorizontalAlignment.Center;
+        var sub = Words(card.Sub, 11.5, FontWeights.SemiBold, 0);
+        var all = new StackPanel(); all.Children.Add(icon); all.Children.Add(Words(Shown(card.Page), Shown(card.Page).Length > 9 ? 14.5 : 16.5, FontWeights.Bold, 4)); all.Children.Add(sub);
+        var open = new Button { Content = all, Style = (Style)Resources["Door"], Tag = "tool" };
+        if (Powers.FirstOrDefault(p => p.Page == card.Page) is { } power) { var box = PowerSwitch(power, "Small"); box.HorizontalAlignment = HorizontalAlignment.Center; box.Margin = new Thickness(0, 3, 0, 0); all.Children.Add(box); _lamps[card.Page] = open; }
+        System.Windows.Automation.AutomationProperties.SetName(open, "Open " + card.Page);
+        open.Click += (_, _) => ShowPage(card.Page);
+        return open;
+    }
+
+    private Action? _openHotkeys;
+    /// <summary>Tasterne ligger i Miscellaneous. Knappen på forsiden åbner dem med det samme.</summary>
+    private void ShowHotkeys() { ShowPage("Miscellaneous"); Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () => _openHotkeys?.Invoke()); }
+
+    /// <summary>De celler på forsiden, der lyser, når det bag dem er slået til.</summary>
+    private readonly Dictionary<string, Button> _lamps = [];
+
+    private readonly Dictionary<string, ToggleButton> _docks = [];
+    /// <summary>En celle nederst: forsiden eller en af de fire dele. Den åbner altid delens første side, så den gør det samme hver gang.</summary>
+    private UIElement GroupCell(string text, string? glyph)
+    {
+        // Forsiden er en celle fra en bikage. De fire andre er almindelige faner med ikonet foran navnet.
+        bool home = glyph is null; var all = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, Orientation = home ? Orientation.Vertical : Orientation.Horizontal };
+        if (home) all.Children.Add(new Image { Source = LoadImage(_settings.Blue ? "apollo_blue" : "apollo"), Width = 44, Height = 44 });
+        else { var icon = Glyph(glyph!, 18, null); icon.VerticalAlignment = VerticalAlignment.Center; all.Children.Add(icon); }
+        all.Children.Add(new TextBlock { Text = text, FontSize = home ? 13.5 : 15.5, FontWeight = FontWeights.Bold, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Margin = home ? new Thickness(0, 1, 0, 0) : new Thickness(9, 3, 0, 0) });
+        var cell = _docks[text] = new ToggleButton { Content = all, Style = (Style)Resources[home ? "Dock" : "DockTab"], Width = home ? 88 : 150, Height = home ? 100 : 44, Margin = home ? new Thickness(5, 0, 5, 0) : new Thickness(4, 0, 4, 0), VerticalAlignment = VerticalAlignment.Bottom };
+        System.Windows.Automation.AutomationProperties.SetName(cell, "Go to " + text);
+        cell.Click += (_, _) => { cell.IsChecked = true; GroupOf(text)[0].IsChecked = true; };
+        return cell;
+    }
+
+    private StackPanel _tabs = null!;
+    private Grid _strip = null!;
+    private ContentControl _right = null!;
+    private readonly Dictionary<string, UIElement> _rights = [];
+    /// <summary>Hver del af menuen og dens faner.</summary>
+    private readonly Dictionary<string, List<RadioButton>> _groups = [];
+    private List<RadioButton> GroupOf(string name) => _groups.TryGetValue(name, out var g) ? g : _groups[name] = [];
+
+    /// <summary>Navnet, brugeren ser. "Macro" lød som "Hotbar macro", men den tæller kun ting, og "Miscellaneous" sagde ikke, hvad der var i den.</summary>
+    private static string Shown(string page) => page switch { "Macro" => "Item counter", "Miscellaneous" => "Look & keys", _ => page };
+
+    private void AddPage(Panel tabs, string part, string text, Func<UIElement> make)
+    {
+        var line = new StackPanel { Orientation = Orientation.Horizontal };
+        line.Children.Add(new TextBlock { Text = Shown(text) });
+        if (Powers.Any(p => p.Page == text)) { var mark = _marks[text] = new TextBlock { Text = "OFF", FontSize = 11, FontWeight = FontWeights.Black, Opacity = 0.7, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(7, 0, 0, 0) }; line.Children.Add(mark); }
+        var button = new RadioButton { Content = line, GroupName = "nav", Style = (Style)Resources["Nav"], Margin = new Thickness(0, 0, 4, 0) };
         System.Windows.Automation.AutomationProperties.SetName(button, text);
-        int number = _pages.Count; UIElement? page = null;
+        int number = _pages.Count; UIElement? page = null; var group = GroupOf(part); group.Add(button);
         // Siden bygges først, når den bliver åbnet. Så er menuen hurtigere fremme.
         button.Checked += (_, _) =>
         {
-            if (page is null) { _building = true; try { page = make(); } finally { _building = false; } }
-            _page.Content = page; _shownPage = number; _shownName = text;
+            if (page is null) { _building = true; try { page = make(); } finally { _building = false; } ShowPowers(); }
+            _page.Content = page; _shownPage = number; _shownName = text; _right.Content = _rights.GetValueOrDefault(text);
+            foreach (var (name, g) in _groups) { if (_docks.TryGetValue(name, out var cell)) cell.IsChecked = g == group; foreach (var tab in g) tab.Visibility = g == group ? Visibility.Visible : Visibility.Collapsed; }
+            _strip.Visibility = text != "Home" ? Visibility.Visible : Visibility.Collapsed;
         };
-        nav.Children.Add(button);
+        tabs.Children.Add(button);
         _pages.Add(button);
+    }
+
+    /// <summary>To spalter ved siden af hinanden, nu hvor hele bredden er fri.</summary>
+    private static UIElement Two(UIElement left, UIElement right)
+    {
+        var grid = new Grid(); grid.ColumnDefinitions.Add(new ColumnDefinition()); grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(14) }); grid.ColumnDefinitions.Add(new ColumnDefinition());
+        Grid.SetColumn(right, 2); grid.Children.Add(left); grid.Children.Add(right); return grid;
     }
 
     /// <summary>Til test: vis side nummer n.</summary>
@@ -1119,15 +1279,18 @@ public sealed partial class MenuWindow : Window
     internal int PageCount => _pages.Count;
 
     /// <summary>Det, man sjældent skal bruge, gemt bag én knap, så siden er til at finde rundt på.</summary>
-    private UIElement More(params UIElement[] rows)
+    private UIElement More(params UIElement[] rows) => Fold("More options", "Fewer options", rows);
+    private UIElement Fold(string closed, string opened, params UIElement[] rows) => Fold(false, closed, opened, rows);
+    /// <param name="start">Er den åben fra start?</param>
+    private UIElement Fold(bool start, string closed, string opened, params UIElement[] rows)
     {
-        var body = new StackPanel { Visibility = Visibility.Collapsed };
+        var body = new StackPanel { Visibility = start ? Visibility.Visible : Visibility.Collapsed };
         foreach (var r in rows) body.Children.Add(r);
-        var button = TextButton("More options", () => { }); button.HorizontalAlignment = HorizontalAlignment.Left; button.Margin = new Thickness(0, 7, 0, 3);
+        var button = TextButton(start ? opened : closed, () => { }); button.HorizontalAlignment = HorizontalAlignment.Left; button.Margin = new Thickness(0, 7, 0, 3);
         button.Click += (_, _) =>
         {
             bool open = body.Visibility != Visibility.Visible;
-            body.Visibility = open ? Visibility.Visible : Visibility.Collapsed; button.Content = open ? "Fewer options" : "More options"; if (open) { body.UpdateLayout(); body.BringIntoView(); }
+            body.Visibility = open ? Visibility.Visible : Visibility.Collapsed; button.Content = open ? opened : closed; if (open) { body.UpdateLayout(); body.BringIntoView(); }
         };
         var all = new StackPanel(); all.Children.Add(button); all.Children.Add(body);
         return all;
@@ -1169,21 +1332,13 @@ public sealed partial class MenuWindow : Window
         return grid;
     }
 
-    private static Border CardOf(UIElement child) => new() { Child = child, Background = Card, CornerRadius = new CornerRadius(6), Padding = new Thickness(12, 6, 12, 6), Margin = new Thickness(0, 2, 0, 2) };
+    private static Border CardOf(UIElement child) => new Cut { Child = child, Background = Card, Depth = 8, Padding = new Thickness(12, 6, 12, 6), Margin = new Thickness(0, 2, 0, 2) };
 
-    /// <summary>En tavle som spillets quests: grøn bjælke med navnet og rækker nedenunder. Billedet bagved skinner lidt igennem.</summary>
-    private static UIElement Board(string title, UIElement body, UIElement? right = null)
+    /// <summary>En side. Navnet står på fanen, og det, der hører til i højre side, sidder på samme linje som fanerne.</summary>
+    private UIElement Page(string title, UIElement body, UIElement? right = null)
     {
-        var head = new DockPanel { LastChildFill = false };
-        head.Children.Add(new MenuText(title, 21) { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 4, 0, 0) });
-        if (right is not null) { DockPanel.SetDock(right, Dock.Right); head.Children.Add(right); }
-        var bar = new Border { Child = head, Background = Theme.Head, CornerRadius = new CornerRadius(7, 7, 0, 0), Padding = new Thickness(12, 4, 8, 3), MinHeight = 40 };
-        DockPanel.SetDock(bar, Dock.Top);
-        var inner = new Border { Child = body, Padding = new Thickness(9, 6, 9, 8) };
-        var all = new DockPanel(); all.Children.Add(bar); all.Children.Add(inner);
-        var back = new Border { Background = Theme.Board, Opacity = Theme.Glass, CornerRadius = new CornerRadius(8) };
-        var grid = new Grid(); grid.Children.Add(back); grid.Children.Add(all);
-        return new Border { Child = grid, BorderBrush = Theme.Line, BorderThickness = new Thickness(1.5), CornerRadius = new CornerRadius(9), VerticalAlignment = VerticalAlignment.Top };
+        if (right is not null) _rights[title] = right;
+        return new Cut { Child = body, Depth = 18, Background = Theme.Glazed, BorderBrush = Theme.Line, BorderThickness = new Thickness(1.5), Padding = new Thickness(16, 10, 12, 12), VerticalAlignment = VerticalAlignment.Top };
     }
 
     private static Outlined Heading(string text) => new MenuText(text, 16) { HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(2, 6, 0, 1) };

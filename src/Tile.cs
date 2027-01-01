@@ -47,6 +47,10 @@ public sealed class Tile : Border
         ShowBuff(BuffState.Off, 0, true);
     }
 
+    private string _picture = "";
+    /// <summary>Skifter billedet på flisen: bjørne-flisen viser den bjørn, man har.</summary>
+    public void Picture(string id) { if (_picture == id) return; _picture = id; _icon.Background = IconBrush(id); }
+
     private static readonly System.Collections.Generic.Dictionary<string, ImageBrush> Brushes0 = []; // hvert ikon hentes kun én gang
     public static ImageBrush IconBrush(string id)
     {

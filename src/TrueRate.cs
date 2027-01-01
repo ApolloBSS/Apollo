@@ -19,9 +19,11 @@ public sealed class TrueRate
     private readonly record struct Step(double T, double Number, double Gain, int Run);
     private readonly List<Step> _steps = [];
     private long _value = -1; private int _times, _run, _odd;
-    private double _since, _at = double.NegativeInfinity, _gain, _covered, _best;
+    private double _since, _at = double.NegativeInfinity, _gain, _covered, _best, _top, _low;
+    /// <summary>Høje tal, som spillets tal bagefter ikke passede med. De tæller kun, hvis det kommer derop igen med det samme.</summary>
+    private readonly List<Step> _lost = [];
 
-    public void Clear() { _steps.Clear(); _value = -1; _times = _run = _odd = 0; _at = double.NegativeInfinity; _gain = _covered = _best = 0; }
+    public void Clear() { _steps.Clear(); _value = -1; _times = _run = _odd = 0; _at = double.NegativeInfinity; _gain = _covered = _best = _top = 0; _lost.Clear(); }
 
     public void Feed(long? value, double now)
     {
@@ -51,13 +53,22 @@ public sealed class TrueRate
         _odd = 0; var last = _steps[^1]; double time = t - last.T; if (time <= 0) return;
         // Det forrige tal er nu bekræftet, så nu kan det blive en rekord.
         _best = Math.Max(_best, Over(_steps.Count - 1, Window) ?? 0);
+        for (int i = _lost.Count - 1; i >= 0; i--) if (t - _lost[i].T > 10) _lost.RemoveAt(i); else if (last.Number > _low * 1.5 && CanFollow(_lost[i], last.Number, last.T)) { Sure(_lost[i]); _lost.RemoveAt(i); }
         // Har man ikke tjent noget længe, fjerner spillet tallet helt. Det er ikke noget, man har mistet.
         if (v > 0 || last.Number == 0) _gain += Smooth * (v - last.Number) + v * time;
         _covered += time; _steps.Add(new Step(t, v, _gain, _run));
-        while (_steps.Count > 4 && _steps[1].T < t - Keep) _steps.RemoveAt(0);
+        while (_steps.Count > 4 && _steps[1].T < t - Keep) { Sure(_steps[0]); _steps.RemoveAt(0); }
     }
 
-    private void Begin(double v, double t) { _odd = 0; _best = Math.Max(_best, _steps.Count > 0 ? Over(_steps.Count - 1, Window) ?? 0 : 0); _steps.Clear(); _steps.Add(new Step(t, v, _gain, ++_run)); }
+    private void Begin(double v, double t) { _odd = 0; _best = Math.Max(_best, _steps.Count > 0 ? Over(_steps.Count - 1, Window) ?? 0 : 0); Leave(v, t); _steps.Clear(); _steps.Add(new Step(t, v, _gain, ++_run)); }
+
+    private void Sure(Step s) => _top = Math.Max(_top, s.Number);
+
+    /// <summary>Der begyndes forfra. Et tal, som det nye slet ikke kan være faldet fra, var nok læst forkert.</summary>
+    private void Leave(double v, double t)
+    {
+        _low = v; for (int i = 0; i < _steps.Count - 1; i++) if (v == 0 || CanFollow(_steps[i], v, t)) Sure(_steps[i]); else _lost.Add(_steps[i]);
+    }
 
     private static bool CanFollow(Step before, double v, double t) => v >= before.Number * Math.Exp(-(t - before.T + 0.25) / Smooth) * 0.985 - 2;
 
@@ -83,6 +94,9 @@ public sealed class TrueRate
 
     /// <summary>Alt det, man har fået, delt med den tid, tallet kunne læses.</summary>
     public long Average => _covered > 0 ? (long)Math.Max(0, _gain / _covered) : 0;
+
+    /// <summary>Det højeste tal, spillet har vist. Det sidste tæller først, når det næste passer med det.</summary>
+    public long Top { get { double top = _top; for (int i = 0; i < _steps.Count - 1; i++) top = Math.Max(top, _steps[i].Number); return (long)top; } }
 
     /// <summary>De bedste tre sekunder.</summary>
     public long Best => (long)Math.Max(_best, _steps.Count > 0 ? Over(_steps.Count - 1, Window) ?? 0 : 0);

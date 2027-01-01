@@ -4,7 +4,7 @@ using System.Windows.Markup;
 
 namespace BssOverlay;
 
-/// <summary>Udseendet af menuens knapper, kontakter og skydere: rækker som i spillets quest-tavle.</summary>
+/// <summary>Udseendet af menuens knapper, kontakter og skydere: alt er skåret som celler i en bikage.</summary>
 internal static class MenuStyles
 {
     /// <summary>Farverne slås op, hver gang de bruges, så et nyt tema virker med det samme.</summary>
@@ -15,115 +15,159 @@ internal static class MenuStyles
     }
 
     private const string Template = """
-<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:a="clr-namespace:BssOverlay;assembly=Apollo">
   <Style x:Key="Focus"><Setter Property="Control.Template"><Setter.Value><ControlTemplate>
-    <Rectangle Margin="-2" RadiusX="8" RadiusY="8" Stroke="White" StrokeThickness="2"/></ControlTemplate></Setter.Value></Setter></Style>
+    <Rectangle Margin="-2" Stroke="White" StrokeThickness="2" StrokeDashArray="2 1.5"/></ControlTemplate></Setter.Value></Setter></Style>
 
   <Style x:Key="Plain" TargetType="Button">
-    <Setter Property="Foreground" Value="@keyink"/><Setter Property="TextElement.Foreground" Value="@keyink"/><Setter Property="FontWeight" Value="Bold"/><Setter Property="FontSize" Value="14"/><Setter Property="Padding" Value="14,6,14,4"/>
-    <Setter Property="Cursor" Value="Hand"/><Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/>
+    <Setter Property="Foreground" Value="@keyink"/><Setter Property="TextElement.Foreground" Value="@keyink"/><Setter Property="FontWeight" Value="Bold"/><Setter Property="FontSize" Value="14"/><Setter Property="Padding" Value="20,7,20,5"/><Setter Property="Cursor" Value="Hand"/><Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/>
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
-      <Border x:Name="b" Background="@key" BorderBrush="@keyedge" BorderThickness="2,2,2,4" CornerRadius="7" Padding="{TemplateBinding Padding}">
-        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+      <a:Cut x:Name="b" Shape="Ends" Depth="10" Background="@key" Padding="{TemplateBinding Padding}"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></a:Cut>
       <ControlTemplate.Triggers>
         <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="@keyhover"/></Trigger>
-        <Trigger Property="IsPressed" Value="True"><Setter TargetName="b" Property="BorderThickness" Value="2,4,2,2"/></Trigger>
-        <Trigger Property="IsEnabled" Value="False"><Setter TargetName="b" Property="Opacity" Value="0.5"/></Trigger>
+        <Trigger Property="IsPressed" Value="True"><Setter TargetName="b" Property="Opacity" Value="0.75"/></Trigger>
+        <Trigger Property="IsEnabled" Value="False"><Setter TargetName="b" Property="Opacity" Value="0.4"/></Trigger>
       </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
   </Style>
 
   <Style x:Key="Big" TargetType="Button">
     <Setter Property="Cursor" Value="Hand"/><Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/>
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
-      <Border x:Name="b" Background="{TemplateBinding Background}" BorderBrush="@line" BorderThickness="2,2,2,4" CornerRadius="10" Padding="13,11,10,8"><ContentPresenter/></Border>
+      <a:Cut x:Name="b" Depth="16" Background="{TemplateBinding Background}" BorderBrush="@key" BorderThickness="2" Padding="18,12,14,10"><ContentPresenter/></a:Cut>
       <ControlTemplate.Triggers>
         <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="White"/></Trigger>
-        <Trigger Property="IsPressed" Value="True"><Setter TargetName="b" Property="BorderThickness" Value="2,4,2,2"/></Trigger>
+        <Trigger Property="IsPressed" Value="True"><Setter TargetName="b" Property="Opacity" Value="0.8"/></Trigger>
+      </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
+  </Style>
+
+  <Style x:Key="HiveCell" TargetType="Button">
+    <Setter Property="Cursor" Value="Hand"/><Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/>
+    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+      <a:Cut x:Name="b" Shape="Cell" Background="{TemplateBinding Background}" BorderBrush="@line" BorderThickness="3"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></a:Cut>
+      <ControlTemplate.Triggers>
+        <Trigger Property="IsDefault" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="@key"/></Trigger>
+        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="White"/></Trigger>
+        <Trigger Property="IsPressed" Value="True"><Setter TargetName="b" Property="Opacity" Value="0.8"/></Trigger>
       </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
   </Style>
 
   <Style x:Key="Caption" TargetType="Button">
-    <Setter Property="Foreground" Value="@text"/><Setter Property="Width" Value="30"/><Setter Property="Height" Value="28"/><Setter Property="Margin" Value="5,0,0,0"/>
-    <Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/>
+    <Setter Property="Foreground" Value="@text"/><Setter Property="Width" Value="28"/><Setter Property="Height" Value="32"/><Setter Property="Margin" Value="4,0,0,0"/><Setter Property="Cursor" Value="Hand"/><Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/>
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
-      <Border x:Name="b" Background="@board" BorderBrush="@line" BorderThickness="1.5" CornerRadius="7"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
-      <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="White"/></Trigger></ControlTemplate.Triggers>
-    </ControlTemplate></Setter.Value></Setter>
+      <a:Cut x:Name="b" Shape="Cell" Background="@board" BorderBrush="@line" BorderThickness="1.5"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></a:Cut>
+      <ControlTemplate.Triggers>
+        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="White"/></Trigger>
+      </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
   </Style>
 
   <Style x:Key="Nav" TargetType="RadioButton">
-    <Setter Property="Foreground" Value="@text"/><Setter Property="Cursor" Value="Hand"/><Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/>
+    <Setter Property="TextElement.Foreground" Value="@ink"/><Setter Property="FontWeight" Value="Bold"/><Setter Property="FontSize" Value="15.5"/><Setter Property="Cursor" Value="Hand"/><Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/>
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
-      <Border x:Name="b" Background="Transparent" BorderBrush="Transparent" BorderThickness="2" CornerRadius="9" Padding="9,5,8,2"><ContentPresenter/></Border>
+      <a:Cut x:Name="b" Shape="Round" Depth="7" Background="@card" Padding="16,6,16,4"><ContentPresenter x:Name="c" Opacity="0.8"/></a:Cut>
       <ControlTemplate.Triggers>
-        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="@hover"/></Trigger>
-        <Trigger Property="IsChecked" Value="True"><Setter TargetName="b" Property="Background" Value="@head"/></Trigger>
+        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="@hover"/><Setter TargetName="c" Property="Opacity" Value="1"/></Trigger>
+        <Trigger Property="IsChecked" Value="True"><Setter Property="TextElement.Foreground" Value="@keyink"/><Setter TargetName="b" Property="Background" Value="@key"/><Setter TargetName="c" Property="Opacity" Value="1"/></Trigger>
+      </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
+  </Style>
+
+  <Style x:Key="Dock" TargetType="ToggleButton">
+    <Setter Property="TextElement.Foreground" Value="@ink"/><Setter Property="Cursor" Value="Hand"/><Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/>
+    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ToggleButton">
+      <a:Cut x:Name="b" Shape="Cell" Background="@card" BorderBrush="@line" BorderThickness="2"><ContentPresenter x:Name="c" HorizontalAlignment="Center" VerticalAlignment="Center"/></a:Cut>
+      <ControlTemplate.Triggers>
+        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="White"/></Trigger>
+        <Trigger Property="IsChecked" Value="True"><Setter Property="TextElement.Foreground" Value="@keyink"/><Setter TargetName="b" Property="Background" Value="@key"/><Setter TargetName="b" Property="BorderBrush" Value="@keyedge"/></Trigger>
+      </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
+  </Style>
+
+  <Style x:Key="DockTab" TargetType="ToggleButton">
+    <Setter Property="TextElement.Foreground" Value="@ink"/><Setter Property="Cursor" Value="Hand"/><Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/>
+    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ToggleButton">
+      <a:Cut x:Name="b" Shape="Round" Depth="8" Background="@card"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></a:Cut>
+      <ControlTemplate.Triggers>
+        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="@hover"/></Trigger>
+        <Trigger Property="IsChecked" Value="True"><Setter Property="TextElement.Foreground" Value="@keyink"/><Setter TargetName="b" Property="Background" Value="@key"/></Trigger>
+      </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
+  </Style>
+
+  <Style x:Key="Door" TargetType="Button">
+    <Setter Property="TextElement.Foreground" Value="@ink"/><Setter Property="Cursor" Value="Hand"/><Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/>
+    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+      <a:Cut x:Name="b" Shape="Cell" Background="@card" BorderBrush="@line" BorderThickness="2.5"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></a:Cut>
+      <ControlTemplate.Triggers>
+        <Trigger Property="Tag" Value="on"><Setter Property="TextElement.Foreground" Value="@keyink"/><Setter TargetName="b" Property="Background" Value="@key"/><Setter TargetName="b" Property="BorderBrush" Value="@keyedge"/></Trigger>
+        <Trigger Property="Tag" Value="tool"><Setter TargetName="b" Property="BorderBrush" Value="@key"/></Trigger>
+        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="White"/></Trigger>
+        <Trigger Property="IsPressed" Value="True"><Setter TargetName="b" Property="Opacity" Value="0.8"/></Trigger>
+      </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
+  </Style>
+
+  <Style x:Key="Small" TargetType="ToggleButton">
+    <Setter Property="Foreground" Value="@ink"/><Setter Property="Cursor" Value="Hand"/><Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/>
+    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ToggleButton">
+      <a:Cut x:Name="b" Shape="Ends" Depth="8" Width="54" Height="25" Background="@card" BorderBrush="@ink" BorderThickness="1.5"><TextBlock x:Name="w" Text="OFF" FontSize="12.5" FontWeight="Black" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,3,0,0"/></a:Cut>
+      <ControlTemplate.Triggers>
+        <Trigger Property="IsChecked" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="@keyedge"/><Setter TargetName="w" Property="Text" Value="ON"/></Trigger>
+        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="White"/></Trigger>
+      </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
+  </Style>
+
+  <Style x:Key="Mini" TargetType="ToggleButton">
+    <Setter Property="Foreground" Value="@ink"/><Setter Property="Cursor" Value="Hand"/><Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/>
+    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ToggleButton">
+      <StackPanel Orientation="Horizontal" Background="Transparent"><ContentPresenter x:Name="c" VerticalAlignment="Center" Margin="0,3,8,0"/>
+        <a:Cut x:Name="b" Shape="Ends" Depth="9" Width="54" Height="26" Background="@board" BorderBrush="@ink" BorderThickness="1.5"><TextBlock x:Name="w" Text="OFF" FontSize="12.5" FontWeight="Black" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,3,0,0"/></a:Cut></StackPanel>
+      <ControlTemplate.Triggers>
+        <Trigger Property="Content" Value="{x:Null}"><Setter TargetName="c" Property="Visibility" Value="Collapsed"/></Trigger>
+        <Trigger Property="IsChecked" Value="True"><Setter TargetName="b" Property="Background" Value="@key"/><Setter TargetName="b" Property="BorderBrush" Value="@keyedge"/><Setter TargetName="w" Property="Text" Value="ON"/><Setter TargetName="w" Property="Foreground" Value="@keyink"/></Trigger>
+        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="White"/></Trigger>
       </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
   </Style>
 
   <Style x:Key="Pick" TargetType="ToggleButton">
     <Setter Property="Cursor" Value="Hand"/><Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/>
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ToggleButton">
-      <Border x:Name="b" Background="@card" BorderBrush="Transparent" BorderThickness="2" CornerRadius="7" Padding="5,4,4,4"><Grid>
-        <ContentPresenter x:Name="c" Opacity="0.5"/>
-        <Border x:Name="m" Width="15" Height="15" CornerRadius="8" Background="#3DDC72" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-2,-1,0" Visibility="Hidden">
-          <Path Data="M3.5,7.5 L6.3,10.2 L11.3,4.7" Stroke="#08210F" StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/></Border></Grid></Border>
+      <a:Cut x:Name="b" Depth="7" Background="@card" BorderBrush="Transparent" BorderThickness="1.5" Padding="7,4,4,4"><Grid><ContentPresenter x:Name="c" Opacity="0.5"/><a:Cut x:Name="m" Shape="Cell" Width="14" Height="16" Background="@key" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,4,0" Visibility="Hidden"/></Grid></a:Cut>
       <ControlTemplate.Triggers>
         <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="@hover"/><Setter TargetName="c" Property="Opacity" Value="0.85"/></Trigger>
-        <Trigger Property="IsChecked" Value="True"><Setter TargetName="b" Property="Background" Value="@on"/><Setter TargetName="b" Property="BorderBrush" Value="#3DDC72"/><Setter TargetName="m" Property="Visibility" Value="Visible"/><Setter TargetName="c" Property="Opacity" Value="1"/></Trigger>
+        <Trigger Property="IsChecked" Value="True"><Setter TargetName="b" Property="Background" Value="@hover"/><Setter TargetName="b" Property="BorderBrush" Value="@key"/><Setter TargetName="m" Property="Visibility" Value="Visible"/><Setter TargetName="c" Property="Opacity" Value="1"/></Trigger>
       </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
   </Style>
 
   <Style x:Key="Choice" TargetType="RadioButton">
     <Setter Property="Cursor" Value="Hand"/><Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/>
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
-      <Border x:Name="b" Background="@card" BorderBrush="Transparent" BorderThickness="2" CornerRadius="7" Padding="8,6,6,4"><ContentPresenter/></Border>
+      <a:Cut x:Name="b" Depth="7" Background="@card" BorderBrush="Transparent" BorderThickness="1.5" Padding="9,6,6,4"><ContentPresenter/></a:Cut>
       <ControlTemplate.Triggers>
         <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="@hover"/></Trigger>
-        <Trigger Property="IsChecked" Value="True"><Setter TargetName="b" Property="Background" Value="@on"/><Setter TargetName="b" Property="BorderBrush" Value="#3DDC72"/></Trigger>
+        <Trigger Property="IsChecked" Value="True"><Setter TargetName="b" Property="Background" Value="@hover"/><Setter TargetName="b" Property="BorderBrush" Value="@key"/></Trigger>
       </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
   </Style>
 
   <Style x:Key="Switch" TargetType="CheckBox">
     <Setter Property="Foreground" Value="@ink"/><Setter Property="Cursor" Value="Hand"/><Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/>
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="CheckBox">
-      <Border x:Name="b" Background="@card" CornerRadius="7" Height="34" Padding="12,0,7,0"><DockPanel>
-        <Border x:Name="p" DockPanel.Dock="Right" Width="58" Height="22" CornerRadius="11" Background="#4A5058" VerticalAlignment="Center"><Grid>
-          <Ellipse x:Name="k" Width="16" Height="16" Fill="#C4CAD0" HorizontalAlignment="Left" Margin="3,0,3,0"/>
-          <TextBlock x:Name="w" Text="OFF" FontSize="12.5" FontWeight="Black" Foreground="#E3E7EA" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="9,2,8,0"/></Grid></Border>
-        <ContentPresenter x:Name="c" VerticalAlignment="Center" Margin="0,3,0,0" Opacity="0.7"/></DockPanel></Border>
+      <a:Cut x:Name="b" Depth="8" Background="@card" Height="34" Padding="14,0,12,0"><DockPanel><StackPanel DockPanel.Dock="Right" Orientation="Horizontal"><TextBlock x:Name="w" Text="OFF" FontSize="13" FontWeight="Black" VerticalAlignment="Center" Margin="0,3,8,0" Opacity="0.6"/><a:Cut x:Name="k" Shape="Cell" Width="18" Height="20" Background="Transparent" BorderBrush="@ink" BorderThickness="2" Opacity="0.55" VerticalAlignment="Center"/></StackPanel><ContentPresenter x:Name="c" VerticalAlignment="Center" Margin="0,3,0,0" Opacity="0.7"/></DockPanel></a:Cut>
       <ControlTemplate.Triggers>
         <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="@hover"/></Trigger>
-        <Trigger Property="IsChecked" Value="True"><Setter TargetName="p" Property="Background" Value="#3DDC72"/><Setter TargetName="k" Property="HorizontalAlignment" Value="Right"/><Setter TargetName="k" Property="Fill" Value="White"/><Setter TargetName="w" Property="Text" Value="ON"/><Setter TargetName="w" Property="Foreground" Value="#08210F"/><Setter TargetName="w" Property="HorizontalAlignment" Value="Left"/><Setter TargetName="c" Property="Opacity" Value="1"/></Trigger>
+        <Trigger Property="IsChecked" Value="True"><Setter TargetName="k" Property="Background" Value="@key"/><Setter TargetName="k" Property="BorderBrush" Value="@keyedge"/><Setter TargetName="k" Property="Opacity" Value="1"/><Setter TargetName="w" Property="Text" Value="ON"/><Setter TargetName="w" Property="Opacity" Value="1"/><Setter TargetName="c" Property="Opacity" Value="1"/></Trigger>
       </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
   </Style>
 
   <Style x:Key="Power" TargetType="CheckBox">
-    <Setter Property="Cursor" Value="Hand"/><Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/><Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="Foreground" Value="@ink"/><Setter Property="VerticalAlignment" Value="Center"/><Setter Property="Cursor" Value="Hand"/><Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/>
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="CheckBox">
-      <Border x:Name="p" Width="84" Height="30" CornerRadius="15" Background="#4A5058" BorderBrush="#101114" BorderThickness="2"><Grid>
-        <Ellipse x:Name="k" Width="20" Height="20" Fill="#C4CAD0" HorizontalAlignment="Left" Margin="3,0,3,0"/>
-        <TextBlock x:Name="w" Text="OFF" FontSize="16" FontWeight="Black" Foreground="#E3E7EA" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="13,3,13,0"/></Grid></Border>
+      <a:Cut x:Name="b" Shape="Ends" Depth="11" Background="@card" BorderBrush="@line" BorderThickness="1.5" Height="32" Padding="18,0,16,0"><StackPanel Orientation="Horizontal"><ContentPresenter x:Name="c" VerticalAlignment="Center" Margin="0,3,10,0" Opacity="0.8"/><TextBlock x:Name="w" Text="OFF" FontSize="14" FontWeight="Black" VerticalAlignment="Center" Margin="0,3,8,0" Opacity="0.6"/><a:Cut x:Name="k" Shape="Cell" Width="18" Height="20" Background="Transparent" BorderBrush="@ink" BorderThickness="2" Opacity="0.55" VerticalAlignment="Center"/></StackPanel></a:Cut>
       <ControlTemplate.Triggers>
-        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="p" Property="BorderBrush" Value="White"/></Trigger>
-        <Trigger Property="IsChecked" Value="True"><Setter TargetName="p" Property="Background" Value="#3DDC72"/><Setter TargetName="k" Property="HorizontalAlignment" Value="Right"/><Setter TargetName="k" Property="Fill" Value="White"/><Setter TargetName="w" Property="Text" Value="ON"/><Setter TargetName="w" Property="Foreground" Value="#08210F"/><Setter TargetName="w" Property="HorizontalAlignment" Value="Left"/></Trigger>
-      </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
-  </Style>
-
-  <Style x:Key="Card" TargetType="ToggleButton">
-    <Setter Property="Cursor" Value="Hand"/><Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/>
-    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ToggleButton">
-      <Border x:Name="b" Background="@card" BorderBrush="@line" BorderThickness="2" CornerRadius="12" Padding="10,8,8,6"><ContentPresenter x:Name="c" Opacity="0.65"/></Border>
-      <ControlTemplate.Triggers>
-        <Trigger Property="IsChecked" Value="True"><Setter TargetName="b" Property="Background" Value="@on"/><Setter TargetName="b" Property="BorderBrush" Value="#3DDC72"/><Setter TargetName="c" Property="Opacity" Value="1"/></Trigger>
-        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="White"/><Setter TargetName="c" Property="Opacity" Value="1"/></Trigger>
+        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="White"/></Trigger>
+        <Trigger Property="IsChecked" Value="True"><Setter TargetName="k" Property="Background" Value="@key"/><Setter TargetName="k" Property="BorderBrush" Value="@keyedge"/><Setter TargetName="k" Property="Opacity" Value="1"/><Setter TargetName="w" Property="Text" Value="ON"/><Setter TargetName="w" Property="Opacity" Value="1"/><Setter TargetName="b" Property="BorderBrush" Value="@key"/><Setter TargetName="c" Property="Opacity" Value="1"/></Trigger>
       </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
   </Style>
 
   <Style x:Key="Slide" TargetType="Slider">
     <Setter Property="Cursor" Value="SizeWE"/><Setter Property="FocusVisualStyle" Value="{StaticResource Focus}"/>
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Slider">
-      <Border Background="@card" CornerRadius="6" Height="32"><Border x:Name="PART_Fill" Background="@fill" CornerRadius="6" HorizontalAlignment="Left"/></Border>
+      <a:Cut Depth="8" Background="@card" Height="32"><a:Cut x:Name="PART_Fill" Depth="8" Background="@fill" HorizontalAlignment="Left"/></a:Cut>
     </ControlTemplate></Setter.Value></Setter>
   </Style>
 
@@ -135,7 +179,7 @@ internal static class MenuStyles
   <Style TargetType="ScrollBar">
     <Setter Property="Width" Value="10"/>
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollBar">
-      <Track x:Name="PART_Track" IsDirectionReversed="True"><Track.Thumb><Thumb><Thumb.Template><ControlTemplate TargetType="Thumb"><Border CornerRadius="5" Background="@text" Opacity="0.5"/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb></Track>
+      <Track x:Name="PART_Track" IsDirectionReversed="True"><Track.Thumb><Thumb><Thumb.Template><ControlTemplate TargetType="Thumb"><Border Background="@key" Opacity="0.7" Margin="3,0,1,0"/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb></Track>
     </ControlTemplate></Setter.Value></Setter>
   </Style>
 </ResourceDictionary>

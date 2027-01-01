@@ -94,14 +94,35 @@ public static class ScreenGrab
 
     public static bool IsForeground(IntPtr h) => GetForegroundWindow() == h;
 
-    /// <summary>Vinduets indre område i skærm-pixels, eller null hvis det er minimeret eller lukket.</summary>
+    // ---- Skærmskalering. Står Windows på fx 125 %, tegner Roblox alt 1,25 gange større. Resten af Apollo regner i spillets egne mål (100 %):
+    // et område begynder ved vinduets hjørne i skærm-pixels, og alt derfra er i spillets mål. Kun her og i Grabber laves der om til rigtige skærm-pixels.
+    private sealed record Scaled(int X, int Y, double K);
+    private static volatile Scaled _view = new(0, 0, 1);
+    private static double _forced; private static volatile bool _plain;
+    /// <summary>Kun til test: lad, som om skærmen er skaleret så meget.</summary>
+    internal static double Forced { get => _forced; set { _forced = value; _view = _view with { K = value > 0 ? value : 1 }; } }
+    /// <summary>Hvor meget større spillet er tegnet end ved 100 %.</summary>
+    public static double Zoom => _view.K;
+    /// <summary>Rækken blev ikke fundet. Prøv, om spillet er tegnet uden skalering, eller med igen.</summary>
+    public static void TryOther() => _plain = !_plain;
+    /// <summary>Er der overhovedet to muligheder?</summary>
+    public static bool MayBeScaled(IntPtr h) => Playback is null && h != IntPtr.Zero && GetDpiForWindow(h) > 97;
+    internal static D.Rectangle Real(D.Rectangle r, int x, int y, double k) => k == 1 ? r : D.Rectangle.FromLTRB(x + (int)Math.Round((r.Left - x) * k), y + (int)Math.Round((r.Top - y) * k), x + (int)Math.Round((r.Right - x) * k), y + (int)Math.Round((r.Bottom - y) * k));
+    private static D.Rectangle Real(D.Rectangle r) { var v = _view; return Real(r, v.X, v.Y, v.K); }
+    /// <summary>Et område i skærm-pixels, set i spillets mål.</summary>
+    public static D.Rectangle ToGame(D.Rectangle r) { var v = _view; return v.K == 1 ? r : Real(r, v.X, v.Y, 1 / v.K); }
+    [DllImport("user32.dll")] private static extern uint GetDpiForWindow(IntPtr h);
+
+    /// <summary>Vinduets indre område: hjørnet i skærm-pixels og størrelsen i spillets mål, eller null hvis det er minimeret eller lukket.</summary>
     public static D.Rectangle? ClientArea(IntPtr h)
     {
         if (Playback is not null) return h == IntPtr.Zero ? null : PlaybackArea;
         if (h == IntPtr.Zero || IsIconic(h) || !GetClientRect(h, out var r)) return null;
         var p = new POINT();
         if (!ClientToScreen(h, ref p) || r.Right < 200 || r.Bottom < 150) return null;
-        return new D.Rectangle(p.X, p.Y, r.Right, r.Bottom);
+        double k = _forced > 0 ? _forced : _plain ? 1 : Math.Max(1, GetDpiForWindow(h) / 96.0); if (k < 1.01) k = 1;
+        var v = _view; if (v.X != p.X || v.Y != p.Y || v.K != k) _view = new(p.X, p.Y, k);
+        return new D.Rectangle(p.X, p.Y, (int)(r.Right / k), (int)(r.Bottom / k));
     }
 
     /// <summary>Er toppen af Roblox (hvor buff-rækken er) fri for andre vinduer? Klik-igennem vinduer tæller ikke med.</summary>
@@ -111,17 +132,19 @@ public static class ScreenGrab
     public static IntPtr TopCover(IntPtr h, D.Rectangle client)
     {
         if (Playback is not null) h = GetAncestor(WindowFromPoint(new POINT { X = client.X + 15, Y = client.Y + 76 }), 2);
+        double k = _view.K;
         for (int x = 15; x < Math.Min(900, client.Width); x += 35)
         {
-            var top = GetAncestor(WindowFromPoint(new POINT { X = client.X + x, Y = client.Y + 76 }), 2);
+            var top = GetAncestor(WindowFromPoint(new POINT { X = client.X + (int)(x * k), Y = client.Y + (int)(76 * k) }), 2);
             if (top != h && top != IntPtr.Zero && Playback is null) return top;
         }
         return IntPtr.Zero;
     }
 
-    /// <summary>Ligger der et andet vindue oven på området? (i skærm-pixels)</summary>
+    /// <summary>Ligger der et andet vindue oven på området?</summary>
     public static bool IsCovered(IntPtr h, D.Rectangle r)
     {
+        r = Real(r);
         foreach (int x in new[] { r.Left + 1, r.Left + r.Width / 2, r.Right - 2 })
             if (GetAncestor(WindowFromPoint(new POINT { X = x, Y = r.Top + r.Height / 2 }), 2) != h && Playback is null) return true;
         return false;
@@ -129,7 +152,7 @@ public static class ScreenGrab
 
     private static readonly WindowGrab Alone = new();
     /// <summary>Ligger der noget oven på stedet, og kan Windows i stedet give et billede af Roblox alene? Så læses der gennem det, der ligger oven på.</summary>
-    public static bool SeesThrough(IntPtr h, D.Rectangle r) => Playback is null && WindowGrab.Supported && Overlapped(h, r) && Alone.Ready(h);
+    public static bool SeesThrough(IntPtr h, D.Rectangle r) => Playback is null && WindowGrab.Supported && Overlapped(h, Real(r)) && Alone.Ready(h);
 
     private static readonly object AboveLock = new();
     private static D.Rectangle[] _above = [];
@@ -182,6 +205,34 @@ public static class ScreenGrab
         catch { bmp.Dispose(); throw; }
     }
 
+    internal static void Shrink(int[] from, int fw, int fh, int[] to, int tw, int th)
+    {
+        var (sx, nx, wx) = Shares(fw, tw); var (sy, ny, wy) = Shares(fh, th);
+        for (int y = 0; y < th; y++)
+            for (int x = 0; x < tw; x++)
+            {
+                float r = 0, g = 0, b = 0;
+                for (int j = 0; j < ny[y]; j++)
+                {
+                    int line = (sy[y] + j) * fw + sx[x]; float up = wy[y * 4 + j];
+                    for (int i = 0; i < nx[x]; i++) { int p = from[line + i]; float k = up * wx[x * 4 + i]; r += ((p >> 16) & 255) * k; g += ((p >> 8) & 255) * k; b += (p & 255) * k; }
+                }
+                to[y * tw + x] = 255 << 24 | (int)(r + 0.5f) << 16 | (int)(g + 0.5f) << 8 | (int)(b + 0.5f);
+            }
+        // Hvilke gamle pixels hver ny dækker, og hvor meget af dem. Op til 300 % er det højst fire.
+        static (int[] Start, int[] Count, float[] Share) Shares(int from, int to)
+        {
+            var start = new int[to]; var count = new int[to]; var share = new float[to * 4]; double k = from / (double)to;
+            for (int i = 0; i < to; i++)
+            {
+                double a = i * k, b = Math.Min(from, (i + 1) * k); int first = (int)a; double sum = 0; start[i] = first;
+                for (int j = 0; j < 4 && first + j < from && first + j < b - 1e-6; j++) { double part = Math.Min(b, first + j + 1) - Math.Max(a, first + j); share[i * 4 + j] = (float)part; sum += part; count[i]++; }
+                for (int j = 0; j < count[i]; j++) share[i * 4 + j] /= (float)sum;
+            }
+            return (start, count, share);
+        }
+    }
+
     /// <summary>Kopierer et stykke skærm igen og igen til den samme hukommelse. En hver til de tråde, der læser hele tiden.</summary>
     public sealed class Grabber : IDisposable
     {
@@ -192,14 +243,14 @@ public static class ScreenGrab
         /// <summary>Det samme stykke, men kun af Roblox-vinduet, uden det, der ligger oven på. null, når det ikke kan lade sig gøre lige nu.</summary>
         public PixelImage? FromWindow(D.Rectangle area)
         {
-            if (area.Width != _w || area.Height != _h) Prepare(area.Width, area.Height);
-            return Alone.Copy(area, _px) ? PixelImage.Of(_w, _h, _px) : null;
+            var real = Real(area); if (real.Width != _w || real.Height != _h) Prepare(real.Width, real.Height);
+            return Alone.Copy(real, _px) ? Fit(area) : null;
         }
 
         /// <summary>Billedet gælder kun, til der tages et nyt. Skal det gemmes, skal det kopieres.</summary>
         public unsafe PixelImage Take(D.Rectangle area)
         {
-            if (area.Width != _w || area.Height != _h) Prepare(area.Width, area.Height);
+            var wanted = area; area = Real(area); if (area.Width != _w || area.Height != _h) Prepare(area.Width, area.Height);
             IntPtr screen = GetDC(IntPtr.Zero);
             if (screen == IntPtr.Zero) throw new System.ComponentModel.Win32Exception();
             try { if (!BitBlt(_dc, 0, 0, _w, _h, screen, area.X, area.Y, 0x00CC0020)) throw new System.ComponentModel.Win32Exception(); }
@@ -209,7 +260,25 @@ public static class ScreenGrab
             for (; i <= _px.Length - n; i += n) (new System.Numerics.Vector<int>(from[i..]) | solid).CopyTo(_px, i);
             for (; i < _px.Length; i++) _px[i] = from[i] | 255 << 24;
             if (Playback?.Invoke(area) is { } played) played.CopyTo(_px, 0);
-            return PixelImage.Of(_w, _h, _px);
+            return Fit(wanted);
+        }
+
+        private int[] _small = []; private int _fitW, _fitH;
+        /// <summary>Et stykke af det sidste billede med alle skærmens egne pixels. null, når spillet er tegnet ved omkring 100 %, for så er der ikke flere.</summary>
+        internal ZoomPicture? Full(D.Rectangle part, double time)
+        {
+            if (_fitW <= 0 || _fitH <= 0 || _w < _fitW * 1.2) return null;
+            double kx = _w / (double)_fitW, ky = _h / (double)_fitH; int x = (int)Math.Round(part.X * kx), y = (int)Math.Round(part.Y * ky), w = Math.Min(_w - x, (int)Math.Round(part.Width * kx)), h = Math.Min(_h - y, (int)Math.Round(part.Height * ky));
+            if (x < 0 || y < 0 || w < 1 || h < 1) return null;
+            var px = new int[w * h]; for (int i = 0; i < h; i++) Array.Copy(_px, (y + i) * _w + x, px, i * w, w);
+            return new ZoomPicture(w, h, px, time) { Full = true };
+        }
+        /// <summary>Gør billedet lige så stort som ved 100 %. Hver ny pixel er gennemsnittet af det, den dækker.</summary>
+        private PixelImage Fit(D.Rectangle wanted)
+        {
+            (_fitW, _fitH) = (wanted.Width, wanted.Height); if (_w == wanted.Width && _h == wanted.Height) return PixelImage.Of(_w, _h, _px);
+            if (_small.Length != wanted.Width * wanted.Height) _small = new int[wanted.Width * wanted.Height];
+            Shrink(_px, _w, _h, _small, wanted.Width, wanted.Height); return PixelImage.Of(wanted.Width, wanted.Height, _small);
         }
 
         private void Prepare(int w, int h)

@@ -50,7 +50,6 @@ public sealed class CameraTurn : IDisposable
         var k = KeyInterop.KeyFromVirtualKey(key);
         if (key is 1 or 2) return "Left and right click can't be used.";
         if (k is Key.W or Key.A or Key.S or Key.D or Key.Space or Key.E or Key.Enter or Key.Tab or Key.Escape or Key.Oem2 || key is >= 0x30 and <= 0x39) return "Bee Swarm uses that one. Pick another.";
-        if (k is Key.F6 or Key.F7 or Key.F8 or Key.F9 or Key.F10) return "Apollo uses that one. Pick another.";
         if (k is Key.LeftShift or Key.RightShift or Key.LeftCtrl or Key.RightCtrl or Key.LeftAlt or Key.RightAlt or Key.LWin or Key.RWin or Key.System or Key.CapsLock or Key.F4 or Key.F12 || key is >= 0x10 and <= 0x12) return "That one can't be used. Pick another.";
         return key is > 0 and < 0xFF && (IsMouse(key) || k != Key.None) ? null : "That one can't be used. Pick another.";
     }

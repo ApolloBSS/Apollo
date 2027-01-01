@@ -10,28 +10,32 @@ public sealed class Settings
 {
     /// <summary>Hvilken udgave af indstillingerne filen er fra. Mangler den, er filen fra 0.1 eller 0.2.</summary>
     public int Format { get; set; }
-    public const int MaxColumns = 12, Newest = 6;
+    public const int MaxColumns = 12, Newest = 10;
     /// <summary>"red", "blue" eller "white". Bestemmer, hvilke buffs, tællere og beskeder der bruges.</summary>
     public string Hive { get; set; } = Catalog.Red;
     [System.Text.Json.Serialization.JsonIgnore] public bool Blue => Hive == Catalog.Blue;
     [System.Text.Json.Serialization.JsonIgnore] public bool White => Hive == Catalog.White;
-    /// <summary>Signalets krav til stjernens tæller. Gummy Star har intet tal, så dér gælder det ikke.</summary>
-    [System.Text.Json.Serialization.JsonIgnore] internal int StarNeed => White ? 0 : SmileyScorch;
     /// <summary>Så højt skal stjernens tæller være, før "incoming" siges og vises.</summary>
     [System.Text.Json.Serialization.JsonIgnore] internal int IncomingAt => White ? 65 : VoiceIncomingAt;
-    /// <summary>Signalet venter på hivens egen stjerne. Kun i blå og hvid.</summary>
-    [System.Text.Json.Serialization.JsonIgnore] internal BuffDef? WaitsFor => Blue && SmileyPopStar ? Catalog.PopStar : White && SmileyGummyStar ? Catalog.GummyStar : null;
     /// <summary>Temaet i den af rød og blå, man ikke bruger lige nu, så hver hive husker sit eget. I hvid hive er det den blås.</summary>
     public string OtherTheme { get; set; } = "popstar";
     /// <summary>Den hvide hives tema. Bruger man hvid lige nu, ligger den rødes her imens.</summary>
     public string WhiteTheme { get; set; } = "gummy";
-    /// <summary>Spørg om hiven, hver gang Apollo åbner.</summary>
-    public bool AskHive { get; set; } = true;
+    /// <summary>Spørg om hiven, hver gang Apollo åbner. Ellers spørges der kun den allerførste gang, og så huskes den.</summary>
+    public bool AskHive { get; set; }
+    /// <summary>Er der valgt en hive på den her pc?</summary>
+    public bool HivePicked { get; set; }
     public bool ShowOverlay { get; set; } = true;
     public bool Demo { get; set; }
+    /// <summary>Spørg GitHub, om der er en ny udgave, når Apollo åbner.</summary>
+    public bool LookForUpdates { get; set; } = true;
+    /// <summary>Få de nye Pro-udgaver før andre.</summary>
+    public bool EarlyAccess { get; set; }
     public bool HideInactive { get; set; }
     /// <summary>Id'er på fliser, der er slået fra.</summary>
-    public HashSet<string> Hidden { get; set; } = [];
+    public HashSet<string> Hidden { get; set; } = [.. Catalog.PetalIds];
+    /// <summary>Fliser fra de andre slags hives, som man selv har valgt. Så kan man også have en blandet hive.</summary>
+    public HashSet<string> Others { get; set; } = [];
     public double TileSize { get; set; } = 72;
     public double Opacity { get; set; } = 0.95;
     /// <summary>Hvor tæt flisernes mørke bund er, 0-100. Logo, tal og kant er altid helt tydelige.</summary>
@@ -41,39 +45,52 @@ public sealed class Settings
     public double? TilesLeft { get; set; }
     public double? TilesTop { get; set; }
     /// <summary>Fliser, der er trukket ud af gruppen og har deres egen plads.</summary>
-    public Dictionary<string, TileSpot> TilePlaces { get; set; } = [];
+    public Dictionary<string, TileSpot> TilePlaces { get; set; } = []; /* Fliser, der er gjort større end de andre, i procent: */ public Dictionary<string, int> TileSizes { get; set; } = []; internal int SizeOf(string id) => TileSizes.TryGetValue(id, out int size) ? size : 100;
 
-    /// <summary>Sandt: signalet følger det sammenlagte pollen-boost. Falsk: brugerens egne krav herunder.</summary>
+    // Valg, som kun Apollo Pro bruger. De bliver bare gemt her, så de ikke går tabt, hvis man skifter frem og tilbage.
+    public bool ShowSmiley { get; set; } = true;
     public bool SmileyAuto { get; set; } = true;
     public int SmileyBoost { get; set; } = 20;
-    /// <summary>Signalet kræver, at der ligger en Smiley på fieldet.</summary>
+    public int SmileyLineup { get; set; } = 6;
+    public bool SmileyLearn { get; set; } = true;
     public bool SmileyOnField { get; set; } = true;
-    // Egne krav: 0 betyder, at buffen ikke kræves.
-    public bool ShowSmiley { get; set; } = true;
+    public bool SmileyScorchStar { get; set; }
+    public bool SmileyPopStar { get; set; }
+    public bool SmileyGummyStar { get; set; }
     public int SmileyInspire { get; set; } = 2;
     public int SmileyPrecision { get; set; } = 10;
     public int SmileyFocus { get; set; }
     public int SmileyScorch { get; set; }
-    // Kun i blå hive.
     public int SmileyBlueBoost { get; set; }
-    /// <summary>Signalet venter, til Pop Star er i gang.</summary>
-    public bool SmileyPopStar { get; set; }
-    // Kun i hvid hive.
-    public bool SmileyGummyStar { get; set; }
+    public int SmileyWhiteBoost { get; set; }
     public double BannerSize { get; set; } = 100;
+    public double? BannerLeft { get; set; }
+    public double? BannerTop { get; set; }
+    public bool ShowLineup { get; set; }
+    public double LineupSize { get; set; } = 100;
+    public double? LineupLeft { get; set; }
+    public double? LineupTop { get; set; }
+    public HashSet<int> HotbarSlots3 { get; set; } = [];
+    public int[] HotbarEvery3 { get; set; } = [.. Enumerable.Repeat(10, StingerMacro.Slots)];
+    public HashSet<int> HotbarSlots4 { get; set; } = [];
+    public int[] HotbarEvery4 { get; set; } = [.. Enumerable.Repeat(10, StingerMacro.Slots)];
+    public HashSet<string> VoiceEnds { get; set; } = [];
+    public int VoiceEndSeconds { get; set; } = 5;
+    public bool OwnVoice { get; set; } = true;
+
     /// <summary>Blå og hvid hive: "Pop Star incoming" eller "Gummy Star incoming" og "Coconut incoming" på skærmen.</summary>
     public bool ShowIncoming { get; set; } = true;
     public bool SignalPop { get; set; } = true;
     public bool SignalGummy { get; set; } = true;
     /// <summary>Rød hive: sig til ved X-Flame, så man rammer flammerne med sin Dark Scythe og får Dark Flames.</summary>
     public bool SignalDark { get; set; } = true;
-    public int DarkAt { get; set; } = 22;
+    public int DarkWait { get; set; } = 4;
     public bool SignalCoconut { get; set; } = true;
+    /// <summary>Alle hives: sig til i de runder i Robo Bear Challenge, hvor der kan komme en Golden Cogmower.</summary>
+    public bool SignalCog { get; set; } = true;
     public double SignalSize { get; set; } = 100;
     public double? SignalLeft { get; set; }
     public double? SignalTop { get; set; }
-    public double? BannerLeft { get; set; }
-    public double? BannerTop { get; set; }
 
     // Luppen på honning og pollen.
     public bool ShowRate { get; set; } = true;
@@ -157,8 +174,20 @@ public sealed class Settings
     // 45° turn: de to taster, brugeren har valgt, som Windows-numre. 0 er ingen.
     public int TurnLeftKey { get; set; }
     public int TurnRightKey { get; set; }
+    /// <summary>Apollos genvejstaster, i samme rækkefølge som Hot.</summary>
+    public int[] Keys { get; set; } = Hotkeys.Normal;
 
-    // Hotbar macro: slottet, der skal trykkes på (1-7, 0 er ikke valgt) og sekunder mellem hvert tryk. Om den er tændt, gemmes aldrig.
+    // Hotbar macro: de slots, der skal trykkes på (1-7), og sekunder mellem hvert tryk for hvert af de syv slots. Om den er tændt, gemmes aldrig.
+    /// <summary>Hvor mange sekunder buffs varer i netop denne hive. Kun dem, brugeren selv har rettet.</summary>
+    public Dictionary<string, double> BuffTimes { get; set; } = [];
+    public HashSet<int> HotbarSlots { get; set; } = [];
+    public int[] HotbarEvery { get; set; } = [.. Enumerable.Repeat(10, StingerMacro.Slots)];
+    // Macro nummer to har sine egne slots og tider.
+    public HashSet<int> HotbarSlots2 { get; set; } = [];
+    public int[] HotbarEvery2 { get; set; } = [.. Enumerable.Repeat(10, StingerMacro.Slots)];
+    /// <summary>Slots og tider for macro 0 og 1.</summary>
+    internal (HashSet<int> Slots, int[] Every) Hotbar(int macro) => macro switch { 0 => (HotbarSlots, HotbarEvery), _ => (HotbarSlots2, HotbarEvery2) };
+    // Det ene slot fra 2.9 og 3.0. Læses kun for at flytte det over i listen.
     public int AutoStingerSlot { get; set; }
     public int AutoStingerEvery { get; set; } = 10;
     public double? AutoStingerLeft { get; set; }
@@ -180,7 +209,7 @@ public sealed class Settings
     public bool Voice { get; set; } = true;
     public bool VoicePrecision { get; set; } = true;
     /// <summary>Sig "Precision" igen hvert tredje sekund, til den er fornyet eller væk.</summary>
-    public bool VoicePrecisionRepeat { get; set; } = true;
+    public bool VoicePrecisionRepeat { get; set; } = true; public bool VoiceRage { get; set; } = true;
     public bool VoiceCoconut { get; set; } = true;
     /// <summary>Hver 40. kokosnød er en combo. 35 er altså fem før.</summary>
     public int VoiceCoconutAt { get; set; } = 35;
@@ -190,10 +219,17 @@ public sealed class Settings
     public bool VoiceStar { get; set; } = true;
     public bool VoiceStarEnding { get; set; } = true;
     public bool VoiceIncoming { get; set; } = true;
+    public bool VoiceCog { get; set; } = true;
+    public bool VoiceFlame { get; set; } = true;
+    public bool VoiceDark { get; set; } = true;
+    /// <summary>Så højt skal X-Flame-tælleren være, før "X-Flame incoming" siges. Den går af ved 25.</summary>
+    public int VoiceFlameAt { get; set; } = 20;
     /// <summary>Så højt skal Scorch-tælleren være, før "Scorch incoming" siges.</summary>
     public int VoiceIncomingAt { get; set; } = 25;
     public int VoiceSeconds { get; set; } = 10;
     public double VoiceVolume { get; set; } = 80;
+    /// <summary>Hvilken af de indbyggede stemmer der taler.</summary>
+    public string VoiceName { get; set; } = Speaker.Classic;
 
     public string Theme { get; set; } = "black";
     /// <summary>Ens eget tema: farve (0-359), styrke og lys (0-100) og knappernes farve (0-359).</summary>
@@ -250,6 +286,19 @@ public sealed class Settings
     internal void StartBlack()
     {
         if (Format >= Newest) return;
+        // F7 skjuler nu alt og bliver ikke husket. Før slukkede den for fliserne, og dem skal man ikke stå uden.
+        ShowOverlay = true; if (Format == 9) { Format = Newest; return; }
+        // Nye timere i den sidste 3.1.
+        TimerItems ??= []; TimerItems.Add("Robo Pass Dispenser"); if (TimerItems.Overlaps(TimerBoard.Beesmas)) { TimerItems.Add("Robo Party"); TimerItems.Add("Festive Nymph Blessing"); }
+        if (Format == 8) { Format = Newest; return; }
+        // 3.1 husker hiven. Har man brugt Apollo før, er den allerede valgt.
+        AskHive = false; HivePicked = true;
+        if (Format == 7) { Format = Newest; return; }
+        // 3.1: bladene fra blooms er nye og skjulte, og macroen kan have flere slots.
+        Hidden ??= []; foreach (string id in Catalog.PetalIds) if (!White || id is not ("whitepetal" or "blackpetal")) Hidden.Add(id);
+        if (AutoStingerSlot is >= 1 and <= StingerMacro.Slots) { HotbarSlots = [AutoStingerSlot]; HotbarEvery = [.. Enumerable.Repeat(10, StingerMacro.Slots)]; HotbarEvery[AutoStingerSlot - 1] = AutoStingerEvery; }
+        AutoStingerSlot = 0;
+        if (Format == 6) { Format = Newest; return; }
         string red = Blue ? OtherTheme : Theme, blue = Blue ? Theme : OtherTheme;
         if (Format < 5)
         {
@@ -262,14 +311,14 @@ public sealed class Settings
     }
 
     /// <summary>Fælles for alle profiler: om fliserne er tændt lige nu, og om demoen kører.</summary>
-    private static readonly string[] Shared = [nameof(Format), nameof(AskHive), nameof(ShowOverlay), nameof(Demo), nameof(TurnLeftKey), nameof(TurnRightKey), nameof(AutoStingerSlot), nameof(AutoStingerEvery), nameof(PriceLeft), nameof(PriceTop), nameof(PriceWidth), nameof(PriceHeight), nameof(TrackWax), nameof(TrackMacro)];
+    private static readonly string[] Shared = [nameof(Format), nameof(AskHive), nameof(HivePicked), nameof(ShowOverlay), nameof(Demo), nameof(LookForUpdates), nameof(EarlyAccess), nameof(TurnLeftKey), nameof(TurnRightKey), nameof(Keys), nameof(AutoStingerSlot), nameof(AutoStingerEvery), nameof(HotbarSlots), nameof(HotbarEvery), nameof(HotbarSlots2), nameof(HotbarEvery2), nameof(HotbarSlots3), nameof(HotbarEvery3), nameof(HotbarSlots4), nameof(HotbarEvery4), nameof(OwnVoice), nameof(PriceLeft), nameof(PriceTop), nameof(PriceWidth), nameof(PriceHeight), nameof(TrackWax), nameof(TrackMacro)];
 
     /// <summary>Overtager en profils indstillinger. Alle vinduer kigger på det samme objekt, så det er indholdet, der skiftes.</summary>
     public void CopyFrom(Settings other)
     {
         foreach (var p in typeof(Settings).GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance))
             if (p.CanWrite && !Shared.Contains(p.Name)) p.SetValue(this, p.GetValue(other));
-        Hidden = [.. other.Hidden]; TilePlaces = new(other.TilePlaces ?? []); BoostFields = [.. other.BoostFields ?? []]; MacroItems = [.. other.MacroItems ?? []]; TimerItems = [.. other.TimerItems ?? []];
+        Hidden = [.. other.Hidden]; VoiceEnds = [.. other.VoiceEnds ?? []]; Others = [.. other.Others ?? []]; TilePlaces = new(other.TilePlaces ?? []); TileSizes = new(other.TileSizes ?? []); BuffTimes = new(other.BuffTimes ?? []); BoostFields = [.. other.BoostFields ?? []]; MacroItems = [.. other.MacroItems ?? []]; TimerItems = [.. other.TimerItems ?? []];
     }
 
     /// <summary>Skifter hive. Temaerne bytter plads, så hver hive beholder sit eget.</summary>
@@ -277,6 +326,7 @@ public sealed class Settings
     {
         if (hive == Hive) return;
         var (red, blue, white) = Blue ? (OtherTheme, Theme, WhiteTheme) : White ? (WhiteTheme, OtherTheme, Theme) : (Theme, OtherTheme, WhiteTheme);
+        if (hive == Catalog.White) Hidden.Remove("whitepetal"); // den gør hvidt pollen op til dobbelt
         Hive = hive; (Theme, OtherTheme, WhiteTheme) = Blue ? (blue, red, white) : White ? (white, blue, red) : (red, blue, white);
     }
 
@@ -292,33 +342,41 @@ public sealed class Settings
         s.RateZoom = Math.Clamp(s.RateZoom, 100, 600);
         s.StarSawZoom = Math.Clamp(s.StarSawZoom, 100, 600); s.CoconutZoom = Math.Clamp(s.CoconutZoom, 100, 600); s.PopZoom = Math.Clamp(s.PopZoom, 100, 600); s.GummyZoom = Math.Clamp(s.GummyZoom, 100, 600);
         s.TileBack = Math.Clamp(s.TileBack, 0, 100);
-        s.SmileyBoost = Math.Clamp(s.SmileyBoost, 2, 100);
-        s.VoiceIncomingAt = Math.Clamp(s.VoiceIncomingAt, 15, 29); s.VoiceCoconutAt = Math.Clamp(s.VoiceCoconutAt, 20, 39); s.DarkAt = Math.Clamp(s.DarkAt, 15, 24);
+        s.SmileyBoost = Math.Clamp(s.SmileyBoost, 2, 100); s.SmileyLineup = Math.Clamp(s.SmileyLineup, 2, 100);
+        s.VoiceIncomingAt = Math.Clamp(s.VoiceIncomingAt, 15, 29); s.VoiceCoconutAt = Math.Clamp(s.VoiceCoconutAt, 20, 39); s.DarkWait = Math.Clamp(s.DarkWait, 0, 8); s.VoiceFlameAt = Math.Clamp(s.VoiceFlameAt, 10, 24);
         if (!CameraTurn.Usable(s.TurnLeftKey)) s.TurnLeftKey = 0;
         if (!CameraTurn.Usable(s.TurnRightKey) || s.TurnRightKey == s.TurnLeftKey) s.TurnRightKey = 0;
+        s.Keys = Hotkeys.Clean(s.Keys); if (s.Keys.Contains(s.TurnLeftKey)) s.TurnLeftKey = 0; if (s.Keys.Contains(s.TurnRightKey)) s.TurnRightKey = 0;
         if (s.AutoStingerSlot is < 0 or > StingerMacro.Slots) s.AutoStingerSlot = 0;
         s.AutoStingerEvery = Math.Clamp(s.AutoStingerEvery, StingerMacro.Shortest, StingerMacro.Longest);
+        s.BuffTimes ??= []; foreach (var (id, seconds) in s.BuffTimes.ToArray()) if (!(seconds is >= 1 and <= 3600)) s.BuffTimes.Remove(id);
+        s.HotbarSlots ??= []; s.HotbarSlots2 ??= []; s.HotbarSlots3 ??= []; s.HotbarSlots4 ??= []; foreach (var slots in new[] { s.HotbarSlots, s.HotbarSlots2, s.HotbarSlots3, s.HotbarSlots4 }) slots.RemoveWhere(i => i is < 1 or > StingerMacro.Slots);
+        static int[] Times(int[]? e) => [.. Enumerable.Range(0, StingerMacro.Slots).Select(i => Math.Clamp(e is not null && i < e.Length ? e[i] : 10, StingerMacro.Shortest, StingerMacro.Longest))];
+        s.HotbarEvery = Times(s.HotbarEvery); s.HotbarEvery2 = Times(s.HotbarEvery2); s.HotbarEvery3 = Times(s.HotbarEvery3); s.HotbarEvery4 = Times(s.HotbarEvery4);
+        if (Speaker.Voices.All(v => v.Id != s.VoiceName)) s.VoiceName = Speaker.Classic;
         s.PriceWidth = Math.Clamp(s.PriceWidth, 340, 1600); s.PriceHeight = Math.Clamp(s.PriceHeight, 320, 1600);
         s.StingerZoom = Math.Clamp(s.StingerZoom, 100, 600); s.FieldBoostZoom = Math.Clamp(s.FieldBoostZoom, 100, 600); s.SmoothieZoom = Math.Clamp(s.SmoothieZoom, 100, 600); s.PurpleZoom = Math.Clamp(s.PurpleZoom, 100, 600);
         s.RateWidth = Math.Clamp(s.RateWidth, 20, 300); s.RateHeight = Math.Clamp(s.RateHeight, 10, 60);
         s.RateMoveX = Math.Clamp(s.RateMoveX, -200, 100); s.RateMoveY = Math.Clamp(s.RateMoveY, -20, 40);
-        s.VoiceSeconds = Math.Clamp(s.VoiceSeconds, 3, 30);
+        s.VoiceSeconds = Math.Clamp(s.VoiceSeconds, 3, 30); s.VoiceEndSeconds = Math.Clamp(s.VoiceEndSeconds, 2, 15); s.VoiceEnds ??= [];
         // På 1 kan den næsten ikke høres. Helt fra er 0, og det gør man med knappen, så man ikke undrer sig over en stemme, der er tændt og tavs.
         s.VoiceVolume = s.VoiceVolume <= 0 ? 80 : Math.Clamp(s.VoiceVolume, 1, 100);
         s.TileSize = Math.Clamp(s.TileSize, 50, 160);
         s.Opacity = Math.Clamp(s.Opacity, 0.3, 1);
         s.Columns = Math.Clamp(s.Columns, 1, MaxColumns);
         s.WarnPercent = Math.Clamp(s.WarnPercent, 0, 50);
-        s.BannerSize = Math.Clamp(s.BannerSize, 50, 200); s.SignalSize = Math.Clamp(s.SignalSize, 50, 200); s.BoostSize = Math.Clamp(s.BoostSize, 50, 200); s.WaxSize = Math.Clamp(s.WaxSize, 50, 200); s.MacroSize = Math.Clamp(s.MacroSize, 50, 200); s.TimerSize = Math.Clamp(s.TimerSize, 50, 200);
+        s.BannerSize = Math.Clamp(s.BannerSize, 50, 200); s.LineupSize = Math.Clamp(s.LineupSize, 50, 200); s.SignalSize = Math.Clamp(s.SignalSize, 50, 200); s.BoostSize = Math.Clamp(s.BoostSize, 50, 200); s.WaxSize = Math.Clamp(s.WaxSize, 50, 200); s.MacroSize = Math.Clamp(s.MacroSize, 50, 200); s.TimerSize = Math.Clamp(s.TimerSize, 50, 200);
         s.TimerItems ??= []; s.TimerItems.RemoveWhere(i => TimerBoard.All.All(t => t.Name != i));
         s.MacroItems ??= []; s.MacroItems.RemoveWhere(i => string.IsNullOrWhiteSpace(i) || i.Length > 40);
         s.SmileyInspire = Math.Clamp(s.SmileyInspire, 0, 10);
         s.SmileyPrecision = Math.Clamp(s.SmileyPrecision, 0, 10);
         s.SmileyFocus = Math.Clamp(s.SmileyFocus, 0, 10);
-        s.SmileyScorch = Math.Clamp(s.SmileyScorch, 0, 30); s.SmileyBlueBoost = Math.Clamp(s.SmileyBlueBoost, 0, 10);
-        s.TilePlaces ??= []; foreach (var (id, spot) in s.TilePlaces.ToArray()) if (spot is null || (!Catalog.Buffs.Any(b => b.Id == id) && !Catalog.Counters.Any(c => c.Id == id))) s.TilePlaces.Remove(id);
+        s.SmileyScorch = Math.Clamp(s.SmileyScorch, 0, 30); s.SmileyBlueBoost = Math.Clamp(s.SmileyBlueBoost, 0, 10); s.SmileyWhiteBoost = Math.Clamp(s.SmileyWhiteBoost, 0, 10);
+        s.TilePlaces ??= []; foreach (var (id, spot) in s.TilePlaces.ToArray()) if (spot is not null && Catalog.BearIds.Contains(id)) s.TilePlaces.TryAdd(Catalog.Bear.Id, spot); // de seks bjørne er blevet til én flise
+        foreach (var (id, spot) in s.TilePlaces.ToArray()) if (spot is null || !Catalog.IsTile(id)) s.TilePlaces.Remove(id); s.TileSizes ??= []; foreach (var (id, size) in s.TileSizes.ToArray()) if (size == 100 || !TileGrid.Sizes.Contains(size) || !Catalog.IsTile(id)) s.TileSizes.Remove(id);
         s.BoostFields ??= []; s.BoostFields.RemoveWhere(f => !FieldBoosts.Names.Contains(f));
-        s.Hidden.RemoveWhere(id => !Catalog.Buffs.Any(b => b.Id == id) && !Catalog.Counters.Any(c => c.Id == id));
+        s.Others ??= []; s.Others.RemoveWhere(id => !Catalog.Buffs.Any(b => b.Id == id) && !Catalog.Counters.Any(c => c.Id == id));
+        if (Catalog.BearIds.All(s.Hidden.Contains)) s.Hidden.Add(Catalog.Bear.Id); s.Hidden.RemoveWhere(id => !Catalog.IsTile(id));
     }
 
     private static readonly string[] Themes = [.. BssOverlay.Theme.All.Select(t => t.Id), BssOverlay.Theme.OwnId];

@@ -14,23 +14,23 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <!-- Målt: med PGO brugte .NET ca. 35 % af en kerne det første minut på at oversætte koden igen og igen. -->
     <TieredPGO>false</TieredPGO>
+    <!-- .NET 9 og nyere beder Windows om CET (shadow stack). Ældre udgaver af Windows 10 har en fejl i det og lukker programmet ved start uden en besked. -->
+    <CETCompat>false</CETCompat>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <AssemblyName>Apollo</AssemblyName>
     <RootNamespace>BssOverlay</RootNamespace>
-    <Version>3.0.0</Version>
+    <Version>3.1.9</Version>
     <Product>Apollo</Product>
     <Description>Apollo - overlay for Bee Swarm Simulator</Description>
     <Copyright>Apollo</Copyright>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>app.ico</ApplicationIcon>
-    <!-- Udgaven til andre: ingen testkommandoer, ingen fejlsøgningsdata og ingen stier fra min pc. Test bygges med -p:Dev=1. -->
-    <DefineConstants Condition="'$(Dev)' == '1'">$(DefineConstants);DEV</DefineConstants>
+    <!-- Ingen fejlsøgningsdata og ingen stier fra den pc, den er bygget på. -->
     <DebugType>none</DebugType><Deterministic>true</Deterministic><PathMap>$(MSBuildProjectDirectory)=/apollo</PathMap>
     <StartupHookSupport>false</StartupHookSupport><IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <!-- WPF0001: ThemeMode er markeret som eksperimentel. WFO0003: DPI styres af manifestet. -->
     <NoWarn>$(NoWarn);WPF0001;WFO0003</NoWarn>
   </PropertyGroup>
-  <ItemGroup Condition="'$(Dev)' != '1'"><Compile Remove="DevTests.cs" /></ItemGroup>
   <ItemGroup>
     <!-- Viser BSS Values i prisvinduet. Selve browseren (Edge WebView2) er en del af Windows. -->
     <PackageReference Include="Microsoft.Web.WebView2" Version="[1.0.4443.33]" />
@@ -47,5 +47,6 @@
     <EmbeddedResource Include="model\digits.txt" LogicalName="digits" />
     <EmbeddedResource Include="model\honey_digits.txt" LogicalName="honey_digits" />
     <EmbeddedResource Include="sounds\*.wav" LogicalName="%(Filename)" />
+    <EmbeddedResource Include="sounds\voices-license.txt" LogicalName="voices_license" />
   </ItemGroup>
 </Project>

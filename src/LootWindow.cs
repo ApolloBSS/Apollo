@@ -21,12 +21,13 @@ public sealed class LootWindow : FloatingWindow
     {
         _settings = settings; _macro = macro; Title = macro ? "Apollo macro" : "Apollo wax";
         var head = new Grid { Margin = new Thickness(0, 0, 0, 3) };
-        head.Children.Add(new Outlined(macro ? "MACRO" : "WAX", 20, FontWeights.Black) { HorizontalAlignment = HorizontalAlignment.Left });
+        head.Children.Add(new Outlined(macro ? "ITEMS" : "WAX", 20, FontWeights.Black) { HorizontalAlignment = HorizontalAlignment.Left });
         var all = new StackPanel(); all.Children.Add(head); all.Children.Add(_rows);
         _scale = new Viewbox { Child = new Border { Child = all, Width = Wide, Padding = new Thickness(19, 13, 19, 14), CornerRadius = new CornerRadius(30), BorderThickness = new Thickness(3), BorderBrush = Theme.Accent, Background = Theme.TileBack } };
         Body = _scale; PlaceLoot();
     }
 
+    internal override bool Yields => (_macro ? _settings.MacroLeft : _settings.WaxLeft) is null;
     public void PlaceLoot()
     {
         double high = SystemParameters.PrimaryScreenHeight;
@@ -48,7 +49,7 @@ public sealed class LootWindow : FloatingWindow
             string state = _settings.Demo ? "demo|" + picked : $"{log.Version}|{log.Tens}|{picked}";
             if (state != _state) { _state = state; Fill(_settings.Demo ? Example() : log.Now()); }
         }
-        if (show != IsVisible) { if (show) Show(); else Hide(); }
+        Appear(show);
     }
 
     private void Fill(LootLog.Data data)

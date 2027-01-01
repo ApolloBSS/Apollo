@@ -43,6 +43,15 @@ public abstract class FloatingWindow : Window
         SourceInitialized += (_, _) => { UpdateClickThrough(); if (_place is { } p) MoveTo(p.X, p.Y); };
     }
 
+    /// <summary>F7: alt fra Apollo er væk fra skærmen, også beskederne. Der bliver stadig talt og målt. Det gemmes ikke, så næste gang er alt fremme igen.</summary>
+    internal static bool AllHidden { get; set; }
+    /// <param name="test">Brugeren har selv trykket på en prøveknap i menuen.</param>
+    protected void Appear(bool show, bool test = false)
+    {
+        show &= Moving || test || !AllHidden;
+        if (show != IsVisible) { if (show) Show(); else Hide(); }
+    }
+
     protected UIElement Body { set => _frame.Child = value; }
     /// <summary>Windows laver ingen vinduer smallere end ca. 136 pixels. Så skal det lille stå i hjørnet og ikke i midten.</summary>
     protected void KeepInCorner() { _frame.HorizontalAlignment = HorizontalAlignment.Left; _frame.VerticalAlignment = VerticalAlignment.Top; }
@@ -52,6 +61,11 @@ public abstract class FloatingWindow : Window
     /// <summary>Kaldes, når vinduet er sluppet.</summary>
     protected virtual void Dropped() { }
     internal virtual bool DoubleClicked() => false;
+    /// <summary>Har brugeren ikke selv flyttet det, må det vige for de andre vinduer.</summary>
+    internal virtual bool Yields => false;
+    /// <summary>Hvor det helst vil stå, i skærmens rigtige pixels.</summary>
+    internal D.Point Wish { get; private set; }
+    internal bool Dragging => _grab is not null;
     /// <summary>Noget har fået en ny plads og skal gemmes.</summary>
     internal static event Action? PlaceChanged;
     protected static void RaisePlaceChanged() => PlaceChanged?.Invoke();
@@ -59,6 +73,7 @@ public abstract class FloatingWindow : Window
     private D.Point? _grab; private D.Size _offset; private FloatingWindow? _target; private DependencyObject? _source; private D.Point? _place;
     internal static Func<D.Point> Cursor0 = () => { GetCursorPos(out var p); return new D.Point(p.X, p.Y); };
     protected static double Scale => GetDpiForSystem() / 96.0;
+    internal static double PixelScale => Scale;
 
     private void DragTo(D.Point mouse)
     {
@@ -80,7 +95,7 @@ public abstract class FloatingWindow : Window
     }
 
     /// <summary>Flytter vinduet til et punkt i skærmens rigtige pixels.</summary>
-    private void MoveTo(int x, int y) { _place = new D.Point(x, y); SetWindowPos(Handle, IntPtr.Zero, x, y, 0, 0, 0x0001 | 0x0004 | 0x0010); }
+    internal void MoveTo(int x, int y) { _place = new D.Point(x, y); SetWindowPos(Handle, IntPtr.Zero, x, y, 0, 0, 0x0001 | 0x0004 | 0x0010); }
 
     /// <summary>Alle skærme, i rigtige pixels.</summary>
     internal static Func<D.Rectangle[]> Screens = () => Array.ConvertAll(System.Windows.Forms.Screen.AllScreens, s => s.Bounds);
@@ -112,9 +127,10 @@ public abstract class FloatingWindow : Window
 
     protected void Place(double? left, double? top, double defaultLeft, double defaultTop)
     {
-        if (OffScreen) { Left = -9000; Top = 100; return; }
+
         static int Pixel(double v) => (int)Math.Round(Math.Clamp(v * Scale, -100000, 100000));
         var at = OnScreen(new D.Point(Pixel(left ?? defaultLeft), Pixel(top ?? defaultTop)));
+        Wish = at; if (OffScreen) { Left = -9000; Top = 100; return; }
         if (Handle == IntPtr.Zero) { _place = at; Left = at.X / Scale; Top = at.Y / Scale; } else MoveTo(at.X, at.Y);
     }
 
@@ -145,6 +161,33 @@ public abstract class FloatingWindow : Window
     [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int hgt, uint flags);
 }
 
+/// <summary>Finder en fri plads til et vindue.</summary>
+internal static class Spots
+{
+    /// <summary>Står det frit, bliver det stående. Ellers får det den frie plads, der er tættest på den, det helst vil have. Er der ingen, tages den, hvor mindst bliver dækket.</summary>
+    public static D.Point Find(D.Rectangle now, D.Point wish, IReadOnlyList<D.Rectangle> taken, D.Rectangle[] screens, double scale)
+    {
+        int gap = (int)(8 * scale), step = Math.Max(6, (int)(14 * scale)); if (screens.Length == 0) return now.Location;
+        double Covered(D.Rectangle r) { double n = 0; foreach (var t in taken) { var i = D.Rectangle.Intersect(t, r); n += (double)i.Width * i.Height; } return n; }
+        if (Covered(now) == 0) return now.Location;
+        var screen = screens.FirstOrDefault(s => s.Contains(wish), screens[0]); int I(double v) => (int)(v * scale);
+        // Buff-rækken øverst, tallene nederst i midten, beskederne nederst til højre og figuren i midten skal helst være fri.
+        D.Rectangle[] game = [new(screen.X, screen.Y, screen.Width, I(118)), new(screen.X + screen.Width / 2 - I(290), screen.Bottom - I(175), I(580), I(175)), new(screen.Right - I(360), screen.Bottom - I(420), I(360), I(420)), new(screen.X + screen.Width * 2 / 5, screen.Y + screen.Height * 3 / 10, screen.Width / 5, screen.Height * 2 / 5)];
+        var best = now.Location; double least = double.MaxValue; double area = Math.Max(1.0, (double)now.Width * now.Height);
+        IEnumerable<int> Line(int from, int to, int want) { yield return Math.Clamp(want, from, Math.Max(from, to)); for (int v = from; v <= to; v += step) yield return v; }
+        foreach (int y in Line(screen.Top + gap, screen.Bottom - now.Height - gap, wish.Y))
+            foreach (int x in Line(screen.Left + gap, screen.Right - now.Width - gap, wish.X))
+            {
+                double away = Math.Sqrt(Math.Pow(x - wish.X, 2) + Math.Pow(y - wish.Y, 2)) / screen.Width; if (away >= least) continue;
+                var r = new D.Rectangle(x, y, now.Width, now.Height); var wide = r; wide.Inflate(gap, gap); double cost = away, hit = Covered(wide);
+                if (hit > 0) cost += 20 + 200 * Covered(r) / area;
+                foreach (var g in game) { var i = D.Rectangle.Intersect(g, r); cost += 4.0 * i.Width * i.Height / area; }
+                if (cost < least) (least, best) = (cost, r.Location);
+            }
+        return best;
+    }
+}
+
 /// <summary>Hvor en enkelt flise står, når den er trukket ud af gruppen.</summary>
 public sealed record TileSpot(double Left, double Top);
 
@@ -159,7 +202,7 @@ public sealed class TileWindow : FloatingWindow
     public TileWindow(TilesWindow group, Settings settings, Tile tile)
     {
         _group = group; _settings = settings; Tile = tile; Title = "Apollo tile " + tile.Id;
-        Body = _box = new Viewbox { Child = tile, Width = settings.TileSize }; KeepInCorner();
+        Body = _box = new Viewbox { Child = tile, Width = settings.TileSize * settings.SizeOf(tile.Id) / 100 }; KeepInCorner();
         PlaceTile();
     }
 
@@ -167,9 +210,9 @@ public sealed class TileWindow : FloatingWindow
 
     public void Update(bool on)
     {
-        if (_box.Width != _settings.TileSize) _box.Width = _settings.TileSize;
+        double wide = _settings.TileSize * _settings.SizeOf(Tile.Id) / 100; if (_box.Width != wide) _box.Width = wide;
         Opacity = _settings.Opacity; bool show = on && (_settings.ShowOverlay || Moving);
-        if (show != IsVisible) { if (show) Show(); else Hide(); }
+        Appear(show);
     }
 
     /// <summary>Giver flisen fri, så den kan sættes ind et andet sted.</summary>
@@ -190,7 +233,7 @@ public sealed class TileWindow : FloatingWindow
 public sealed class TilesWindow : FloatingWindow
 {
     private readonly Settings _settings;
-    private readonly UniformGrid _grid = new() { VerticalAlignment = VerticalAlignment.Top };
+    private readonly TileGrid _grid = new() { VerticalAlignment = VerticalAlignment.Top };
     private readonly Viewbox _scale;
     private readonly List<(Tile Tile, BuffDef? Buff, CounterDef? Counter)> _tiles;
     private readonly Border _all;
@@ -208,7 +251,7 @@ public sealed class TilesWindow : FloatingWindow
     {
         _settings = settings;
         Title = "Apollo tiles";
-        _tiles = Catalog.BuffsFor(Catalog.Blue).Where(b => b.Hive is not null).Concat(Catalog.BuffsFor(Catalog.White).Where(b => b.Hive == Catalog.White)).Concat(Catalog.BuffsFor(Catalog.Red)).Select(b => (new Tile(b.Id, b.Label), (BuffDef?)b, (CounterDef?)null))
+        _tiles = Catalog.BuffsFor(Catalog.Blue).Where(b => b.Hive is not null).Concat(Catalog.BuffsFor(Catalog.White).Where(b => b.Hive == Catalog.White)).Concat(Catalog.TilesFor(Catalog.Red)).Select(b => (new Tile(b.Id, b.Label), (BuffDef?)b, (CounterDef?)null))
             .Concat(Catalog.Counters.Select(c => (new Tile(c.Id, c.Label), (BuffDef?)null, (CounterDef?)c))).ToList();
         _scale = new Viewbox { Child = _grid, HorizontalAlignment = HorizontalAlignment.Left };
         // Mens man flytter, trækker man i hele gruppen her og i en enkelt flise alle andre steder.
@@ -246,96 +289,43 @@ public sealed class TilesWindow : FloatingWindow
     private void Arrange0()
     {
         var group = _shown.Where(t => !_settings.TilePlaces.ContainsKey(t.Id)).ToList();
-        string layout = $"{_settings.Columns}|{_settings.TileSize}|{string.Join(',', group.Select(t => t.Id))}|{string.Join(',', _settings.TilePlaces.Keys)}";
+        string layout = $"{_settings.Columns}|{_settings.TileSize}|{string.Join(',', group.Select(t => t.Id))}|{string.Join(',', _settings.TilePlaces.Keys)}|{string.Join(',', _settings.TileSizes)}";
         if (layout != _layout)
         {
             _layout = layout;
             _grid.Children.Clear();
             foreach (var (id, w) in _loose.ToArray()) if (!_settings.TilePlaces.ContainsKey(id)) { _loose.Remove(id); w.Free(); }
             foreach (var (tile, _, _) in _tiles) if (_settings.TilePlaces.ContainsKey(tile.Id) && !_loose.ContainsKey(tile.Id)) _loose[tile.Id] = new TileWindow(this, _settings, tile) { Moving = Moving };
-            foreach (var t in group) _grid.Children.Add(t);
+            foreach (var (tile, _, _) in _tiles) tile.LayoutTransform = TileGrid.Scale(_loose.ContainsKey(tile.Id) ? 100 : _settings.SizeOf(tile.Id)); foreach (var t in group) _grid.Children.Add(t);
             // Er der flere fliser, end skærmen er høj til, bruges der flere kolonner.
             int maxRows = Math.Max(1, (int)((SystemParameters.PrimaryScreenHeight - 180) / (_settings.TileSize * 146 / 104)));
-            int columns = Math.Clamp(Math.Max(_settings.Columns, (group.Count + maxRows - 1) / maxRows), 1, Math.Max(1, group.Count));
-            _grid.Columns = columns;
+            int columns = TileGrid.Fit([.. group.Select(t => _settings.SizeOf(t.Id))], _settings.Columns, maxRows);
+            _grid.Columns = columns; _grid.InvalidateMeasure();
             _scale.Width = columns * _settings.TileSize;
         }
         foreach (var w in _loose.Values) w.Update(_shown.Contains(w.Tile));
         _all.Visibility = Moving && group.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
         Opacity = _settings.Opacity;
         bool show = (_settings.ShowOverlay || Moving) && group.Count > 0;
-        if (show != IsVisible) { if (show) Show(); else Hide(); }
+        Appear(show);
     }
 
     protected override void Moved(double left, double top) { _settings.TilesLeft = left; _settings.TilesTop = top; }
 
     public void Update(Snapshot snap)
     {
-        bool Mine((Tile Tile, BuffDef? Buff, CounterDef? Counter) t) => Catalog.Fits(t.Buff?.Hive ?? t.Counter?.Hive, _settings.Hive);
+        bool Own((Tile Tile, BuffDef? Buff, CounterDef? Counter) t) => Catalog.Fits(t.Buff?.Hive ?? t.Counter?.Hive, _settings.Hive);
+        bool Mine((Tile Tile, BuffDef? Buff, CounterDef? Counter) t) => Own(t) || _settings.Others.Contains(t.Tile.Id);
         Tile.Back = _settings.TileBack / 100;
         foreach (var (tile, buff, counter) in _tiles.Where(Mine))
         {
-            if (buff is not null) tile.ShowBuff(snap[buff], _settings.WarnPercent, buff.Duration > 0 && snap[buff].Timed, buff.Percent, buff.MaxStacks <= 1, buff.Times(snap[buff]));
+            if (buff == Catalog.Bear) { var (bears, icon) = Catalog.BearsNow(snap); if (bears.Active) tile.Picture(icon); tile.ShowBuff(bears, _settings.WarnPercent, bears.Timed, false, bears.Stacks == 1); }
+            else if (buff is not null) tile.ShowBuff(snap[buff], _settings.WarnPercent, buff.Duration > 0 && snap[buff].Timed, buff.Percent, buff.MaxStacks <= 1, buff.Times(snap[buff]));
             else if (counter is not null) tile.ShowCounter(snap.Counters.TryGetValue(counter.Id, out var v), v, counter.Max, counter.Ready, counter.Ready ? GummyWait : null);
         }
-        _shown = _tiles.Where(Mine).Select(t => t.Tile)
-            .Where(t => !_settings.Hidden.Contains(t.Id) && (t.IsOn || Moving || !_settings.HideInactive)).ToList();
+        _shown = _tiles.Where(t => Own(t) ? !_settings.Hidden.Contains(t.Tile.Id) : Mine(t)).Select(t => t.Tile)
+            .Where(t => (t.IsOn || Moving || !_settings.HideInactive)).ToList();
         Arrange0();
-    }
-}
-
-/// <summary>Det store signal midt på skærmen.</summary>
-public sealed class SmileyWindow : FloatingWindow
-{
-    private readonly Settings _settings;
-    private readonly Outlined _time = new("", 25, FontWeights.Black);
-    private readonly Viewbox _scale;
-    private readonly Border _pill, _timePill;
-    private double _visibleUntil = double.NegativeInfinity;
-
-    public SmileyWindow(Settings settings)
-    {
-        _settings = settings;
-        Title = "Apollo smiley";
-        var text = new Outlined("TAKE SMILEY NOW", 40, FontWeights.Black) { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 6, 0, 0) };
-        _time.MinWidth = 56; _time.Margin = new Thickness(0, 5, 0, 0);
-        _timePill = new Border { Background = Tile.Frozen(0xE0, 0x28, 0x38), CornerRadius = new CornerRadius(17), Padding = new Thickness(12, 0, 12, 2), Margin = new Thickness(16, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, Child = _time };
-        var face = new Viewbox { Width = 56, Height = 56, Margin = new Thickness(-10, -4, 13, -6), Child = new Image { Source = Picture(), Width = 56, Height = 56, Stretch = Stretch.Uniform } };
-        var row = new StackPanel { Orientation = Orientation.Horizontal };
-        row.Children.Add(face); row.Children.Add(text); row.Children.Add(_timePill);
-        _pill = new Border { Child = row, Padding = new Thickness(20, 6, 20, 9), CornerRadius = new CornerRadius(32), BorderThickness = new Thickness(3), Background = new SolidColorBrush(Color.FromArgb(235, 0x1B, 0x10, 0x15)) };
-        _scale = new Viewbox { Child = _pill };
-        Body = _scale;
-        SizeChanged += (_, _) => { if (_settings.BannerLeft is null) Center(); };
-        Center();
-    }
-
-    public void Center() => Place(_settings.BannerLeft, _settings.BannerTop,
-        (SystemParameters.PrimaryScreenWidth - (ActualWidth > 0 ? ActualWidth : 480)) / 2, SystemParameters.PrimaryScreenHeight * 0.66);
-
-    protected override void Moved(double left, double top) { _settings.BannerLeft = left; _settings.BannerTop = top; }
-
-    /// <param name="onField">Ligger der en Smiley på fieldet?</param>
-    public void Update(Snapshot snap, double now, bool onField)
-    {
-        bool there = onField || !_settings.SmileyOnField, go = _settings.ShowSmiley && there && SmileyRule.IsNow(snap, _settings);
-        if (go) _visibleUntil = now + 0.8; // boostet svinger, når en buff fornyes, og så må signalet ikke blinke
-        bool show = Moving || (_settings.ShowSmiley && there && now < _visibleUntil);
-        double? left = go ? SmileyRule.SecondsLeft(snap, _settings) : null;
-        if (left is { } seconds) _time.Text = seconds.ToString("0.0", CultureInfo.InvariantCulture) + "s";
-        else if (Moving) _time.Text = "0.0s";
-        if (go) _timePill.Visibility = left is null ? Visibility.Collapsed : Visibility.Visible;
-        _pill.BorderBrush = (int)(now * 5) % 2 == 0 ? Brushes.White : Tile.Frozen(0xFF, 0xC8, 0x2E);
-        _scale.Height = 66 * _settings.BannerSize / 100;
-        if (show != IsVisible) { if (show) Show(); else Hide(); }
-    }
-
-    /// <summary>Spillets egen Smiley: den sorte skive med det lilla ansigt.</summary>
-    internal static ImageSource Picture()
-    {
-        using var stream = Catalog.BigIconStream("smiley"); var image = new BitmapImage();
-        image.BeginInit(); image.StreamSource = stream; image.CacheOption = BitmapCacheOption.OnLoad; image.EndInit(); image.Freeze();
-        return image;
     }
 }
 
@@ -345,16 +335,19 @@ public sealed class SmileyWindow : FloatingWindow
 /// </summary>
 public sealed class XFlame
 {
-    /// <summary>Så længe varer flammerne ca. (4 sekunder, og længere med Flame Fuel).</summary>
-    public const double Lasts = 5;
-    private int _high; private double _highAt = double.NegativeInfinity, _lowSince = double.NaN;
+    /// <summary>Så længe står beskeden.</summary>
+    public const double Lasts = 3;
+    private int _high; private double _highAt = double.NegativeInfinity, _highSince = double.NaN, _lowSince = double.NaN;
     public double Fired { get; private set; } = double.NegativeInfinity;
-    public bool Now(double now) => now - Fired < Lasts;
+    /// <summary>Er det nu? Beskeden kommer et stykke tid efter X-Flame, så alle flammerne er der, når man slår.</summary>
+    public bool Now(double now, double wait) => now - Fired >= wait && now - Fired < wait + Lasts;
 
     /// <param name="gone">Er cirklen blevet bleg lige nu? Tallet selv huskes lidt længere, så det kan ikke bruges til at se det.</param>
     public void Update(int? count, bool gone, double now)
     {
-        if (count >= 20 && !gone) { _high = count.Value; _highAt = now; _lowSince = double.NaN; return; }
+        // Tallet skal have holdt et øjeblik, så en enkelt fejllæsning ikke bliver til en X-Flame.
+        if (count >= 20 && !gone) { if (double.IsNaN(_highSince)) _highSince = now; if (_high > 0 || now - _highSince >= 0.4) { _high = count.Value; _highAt = now; _lowSince = double.NaN; } return; }
+        _highSince = double.NaN;
         // En enkelt fejllæsning er ikke nok, og er den været væk længe, er det noget andet, der dækker.
         if (_high == 0 || now - _highAt > 2.5) { _high = 0; _lowSince = double.NaN; return; }
         if (count is > 6 && !gone) { _lowSince = double.NaN; return; }
@@ -376,14 +369,34 @@ public sealed class SignalWindow : FloatingWindow
         public string? Full { get; init; }
         private double _since = double.NaN, _until = double.NegativeInfinity;
 
-        public Row(FrameworkElement icon, string text, Color back, int max)
+        /// <param name="under">En lille linje under teksten.</param>
+        public Row(FrameworkElement icon, string text, Color back, int max, string? under = null)
         {
             _max = "/" + max; icon.Margin = new Thickness(-6, 0, 11, 0); icon.VerticalAlignment = VerticalAlignment.Center;
             var line = new StackPanel { Orientation = Orientation.Horizontal };
-            line.Children.Add(icon); line.Children.Add(new Outlined(text, 34, FontWeights.Black) { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 6, 0, 0) });
+            line.Children.Add(icon); var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center }; line.Children.Add(words);
+            words.Children.Add(new Outlined(text, under is null ? 34 : 25, FontWeights.Black) { Margin = new Thickness(0, under is null ? 6 : 3, 0, 0) });
+            if (under is not null) words.Children.Add(new Outlined(under, 16, FontWeights.Bold) { Margin = new Thickness(0, -2, 0, 0) });
             line.Children.Add(new Border { Background = Tile.Frozen(0x10, 0x5C, 0xC4), CornerRadius = new CornerRadius(17), Padding = new Thickness(11, 0, 11, 2), Margin = new Thickness(15, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, Child = _count });
             Pill = new Border { Child = line, Height = RowHeight - 6, Margin = new Thickness(0, 3, 0, 3), Padding = new Thickness(17, 0, 15, 0), CornerRadius = new CornerRadius(26), BorderThickness = new Thickness(3), Background = new SolidColorBrush(back), HorizontalAlignment = HorizontalAlignment.Center };
         }
+
+        /// <summary>Teksten i det blå felt, når det ikke er et tal, der tælles op.</summary>
+        public void Say(string text) => _count.Text = text;
+        /// <summary>Viser beskeden eller skjuler den, uden nogen tæller.</summary>
+        public bool Light(bool show, double now)
+        {
+            Pill.Visibility = show ? Visibility.Visible : Visibility.Collapsed; Pill.BorderBrush = (int)(now * 4) % 2 == 0 ? Brushes.White : Tile.Frozen(0xFF, 0xC9, 0x2E);
+            return show;
+        }
+
+        /// <summary>Gør beskeden lille og rolig, når den har stået der lidt. Giver, hvor meget af en hel række den så fylder.</summary>
+        public double Calm(bool calm)
+        {
+            Pill.LayoutTransform = calm ? Small : Transform.Identity; if (calm) Pill.BorderBrush = Tile.Frozen(0xFF, 0xC9, 0x2E);
+            return calm ? ((RowHeight - 6) * Small.ScaleY + 6) / RowHeight : 1;
+        }
+        private static readonly ScaleTransform Small = Frozen(); private static ScaleTransform Frozen() { var s = new ScaleTransform(0.62, 0.62); s.Freeze(); return s; }
 
         /// <param name="allowed">Er stjernen her allerede, er den ikke på vej.</param>
         public bool Update(int? count, int at, bool allowed, double now, bool always)
@@ -401,10 +414,10 @@ public sealed class SignalWindow : FloatingWindow
     }
 
     private readonly Settings _settings;
-    private readonly Row _pop, _gummy, _coconut, _dark; private readonly XFlame _flame = new();
+    private readonly Row _pop, _gummy, _coconut, _dark, _cog; private double _cogUntil = double.NegativeInfinity; private int? _cogRound; private readonly XFlame _flame = new();
     private readonly Viewbox _scale;
     private double _testUntil = double.NegativeInfinity, _litAt = double.NaN;
-    internal const double ReadyStays = 6;
+    internal const double ReadyStays = 6, CogStays = 12;
 
     public SignalWindow(Settings settings)
     {
@@ -414,11 +427,36 @@ public sealed class SignalWindow : FloatingWindow
         var gummy = new Border { Width = 40, Height = 40, Background = Tile.IconBrush("gummy") }; RenderOptions.SetBitmapScalingMode(gummy, BitmapScalingMode.HighQuality);
         _gummy = new Row(gummy, "GUMMY STAR INCOMING", Color.FromArgb(240, 0x4C, 0x16, 0x5E), 75) { Full = "READY" };
         var flame = new Border { Width = 40, Height = 40, Background = Tile.IconBrush("xflame") }; RenderOptions.SetBitmapScalingMode(flame, BitmapScalingMode.HighQuality);
-        _dark = new Row(flame, "MAKE DARK FLAMES", Color.FromArgb(240, 0x3A, 0x12, 0x5C), 25) { Full = "NOW" };
+        _dark = new Row(flame, "MAKE DARK FLAMES", Color.FromArgb(240, 0x3A, 0x12, 0x5C), 25); _dark.Say("NOW");
+        _cog = new Row(Gear(40), "GOLDEN COGMOWER CAN SPAWN", Color.FromArgb(240, 0x4A, 0x34, 0x06), 0, "Clover  ·  Pineapple  ·  Pumpkin  ·  Mountain Top");
         _coconut = new Row(ItemPicture.Of("Coconut", 40), "COCONUT INCOMING", Color.FromArgb(240, 0x2B, 0x1A, 0x10), 40);
-        Body = _scale = new Viewbox { Child = new StackPanel { Children = { _dark.Pill, _pop.Pill, _gummy.Pill, _coconut.Pill } } };
+        Body = _scale = new Viewbox { Child = new StackPanel { Children = { _cog.Pill, _dark.Pill, _pop.Pill, _gummy.Pill, _coconut.Pill } } };
         SizeChanged += (_, _) => { if (_settings.SignalLeft is null) Center(); };
         Center();
+    }
+
+    /// <summary>Et gyldent tandhjul, tegnet til Apollo.</summary>
+    private static FrameworkElement Gear(double size)
+    {
+        var shape = new StreamGeometry { FillRule = FillRule.EvenOdd }; const int teeth = 8; double mid = size / 2;
+        Point At(double angle, double far) => new(mid + Math.Cos(angle) * far * mid, mid + Math.Sin(angle) * far * mid);
+        using (var to = shape.Open())
+        {
+            for (int i = 0; i < teeth; i++)
+            {
+                double at = i * 2 * Math.PI / teeth, part = Math.PI / teeth; if (i == 0) to.BeginFigure(At(at - part * 0.45, 0.96), true, true); else to.LineTo(At(at - part * 0.45, 0.96), true, true);
+                to.LineTo(At(at + part * 0.45, 0.96), true, true); to.LineTo(At(at + part * 0.7, 0.72), true, true); to.LineTo(At(at + part * 1.3, 0.72), true, true);
+            }
+            to.BeginFigure(new Point(mid - size * 0.15, mid), true, true); to.ArcTo(new Point(mid + size * 0.15, mid), new Size(size * 0.15, size * 0.15), 0, true, SweepDirection.Clockwise, true, true); to.ArcTo(new Point(mid - size * 0.15, mid), new Size(size * 0.15, size * 0.15), 0, true, SweepDirection.Clockwise, true, true);
+        }
+        shape.Freeze(); return new System.Windows.Shapes.Path { Data = shape, Fill = Tile.Frozen(0xFF, 0xC9, 0x2E), Stroke = Tile.Frozen(0x5A, 0x3A, 0x04), StrokeThickness = 1.5, Width = size, Height = size };
+    }
+
+    /// <summary>Runden lige nu. Kan der komme en Golden Cogmower, står beskeden der, til runden er slut: stor de første sekunder og så lille, så den ikke er i vejen.</summary>
+    public void CogRound(int? round, bool begins, double now)
+    {
+        _cogRound = round is { } r && RoundReader.Cogmower.Contains(r) ? r : null;
+        if (begins) { _cog.Say("ROUND " + round); _cogUntil = now + CogStays; }
     }
 
     public void Center() => Place(_settings.SignalLeft, _settings.SignalTop,
@@ -432,16 +470,17 @@ public sealed class SignalWindow : FloatingWindow
     public void Update(Snapshot snap, double now, bool? gone = null)
     {
         bool red = !_settings.Blue && !_settings.White; int? x = snap.Counters.GetValueOrDefault("xflame"); _flame.Update(red ? x : null, gone ?? x is null, now);
-        // Først tallet, mens den er på vej, og så NOW, lige når flammerne er der.
-        bool dark = _dark.Update(_flame.Now(now) ? 25 : x, _settings.DarkAt, red && _settings is { ShowIncoming: true, SignalDark: true }, now, red && (Moving || now < _testUntil));
+        bool dark = _dark.Light(red && (Moving || now < _testUntil || (_flame.Now(now, _settings.DarkWait) && _settings is { ShowIncoming: true, SignalDark: true })), now);
         bool mine = _settings.Blue || _settings.White, all = mine && (Moving || now < _testUntil), on = mine && _settings.ShowIncoming;
         bool pop = _pop.Update(snap.Counters.GetValueOrDefault("pop"), _settings.IncomingAt, on && _settings.Blue && _settings.SignalPop && !snap[Catalog.PopStar].Active, now, all && _settings.Blue);
         // Den lyser, til man bruger den, så beskeden står der kun de første sekunder. Den kommer igen efter næste stjerne.
         bool lit = snap.Counters.GetValueOrDefault("gummy") >= _settings.IncomingAt; if (snap[Catalog.GummyStar].Active) _litAt = double.NaN; else if (lit && double.IsNaN(_litAt)) _litAt = now;
         pop |= _gummy.Update(snap.Counters.GetValueOrDefault("gummy"), _settings.IncomingAt, on && _settings.White && _settings.SignalGummy && !snap[Catalog.GummyStar].Active && now - _litAt < ReadyStays, now, all && _settings.White);
         bool coconut = _coconut.Update(snap.Counters.GetValueOrDefault("coconut"), _settings.VoiceCoconutAt, on && _settings.SignalCoconut, now, all);
-        _scale.Height = Math.Max(1, (pop ? 1 : 0) + (coconut ? 1 : 0) + (dark ? 1 : 0)) * RowHeight * _settings.SignalSize / 100;
-        if ((pop || coconut || dark) != IsVisible) { if (pop || coconut || dark) Show(); else Hide(); }
+        bool example = Moving || now < _testUntil; _cog.Say("ROUND " + (_cogRound ?? 3));
+        bool cog = _cog.Light(example || (_cogRound is not null && _settings is { ShowIncoming: true, SignalCog: true }), now); double cogRow = _cog.Calm(!example && now >= _cogUntil);
+        double rows = (pop ? 1 : 0) + (coconut ? 1 : 0) + (dark ? 1 : 0) + (cog ? cogRow : 0); _scale.Height = (rows > 0 ? rows : 1) * RowHeight * _settings.SignalSize / 100;
+        Appear(pop || coconut || dark || cog, now < _testUntil);
     }
 }
 
@@ -566,7 +605,7 @@ public sealed class RateWindow : FloatingWindow
             Opacity = _settings.Opacity;
             _card.Show(n!, now, !IsVisible, _settings.RateSharp);
         }
-        if (show != IsVisible) { if (show) Show(); else Hide(); }
+        Appear(show);
     }
 
     /// <summary>Ringen om Star Saw, Pop Star eller Gummy Star: hvor længe varer den endnu? null, når den ikke er i gang.</summary>
@@ -604,7 +643,7 @@ public sealed class RateWindow : FloatingWindow
             _note.Text = Moving && !fresh ? _name : "";
             Draw(picture, w, h, now);
         }
-        if (show != IsVisible) { if (show) Show(); else Hide(); }
+        Appear(show);
     }
 
     private double _now; private long _nowAt;
@@ -636,7 +675,7 @@ public sealed class RateWindow : FloatingWindow
     private void Draw(ZoomPicture? picture, int w, int h, double now)
     {
         Finish();
-        bool sharp = _settings.RateSharp, round = IsCounter;
+        bool sharp = _settings.RateSharp && picture is not { Full: true }, round = IsCounter;
         if (_work is not null || picture is null || picture == _shown || now - _shownAt < (round ? 0.015 : sharp ? 0.45 : 0.2)) return;
         var size = sharp ? (-1, -1) : (w, h); // AI'en laver altid fire gange størrelsen, og Windows skalerer ned
         int? number = round ? RoundCut.Number(picture) : null;
@@ -663,64 +702,26 @@ public sealed class RateWindow : FloatingWindow
     internal Task Drawing => _work ?? Task.CompletedTask;
 }
 
-/// <summary>Hvornår signalet lyser: enten når pollen-boostet er stort nok, eller når alle de buffs, man selv har valgt, er oppe på samme tid.</summary>
-public static class SmileyRule
-{
-    private static (BuffDef Buff, int Need)[] Needs(Settings s) =>
-        new[] { (Catalog.Inspire, s.SmileyInspire), (Catalog.Precision, s.Blue ? 0 : s.SmileyPrecision), (Catalog.Focus, s.SmileyFocus), (Catalog.BlueBoost, s.Blue ? s.SmileyBlueBoost : 0) }.Where(n => n.Item2 > 0).ToArray();
-
-    public static bool IsNow(Snapshot snap, Settings s)
-    {
-        if (s.WaitsFor is { } star0 && !snap[star0].Active) return false;
-        if (s.SmileyAuto) return PollenBoost.Total(PollenBoost.Parts(snap)) >= s.SmileyBoost - 0.001;
-        var needs = Needs(s);
-        bool star = s.StarNeed == 0 || (snap.Counters.TryGetValue(Catalog.StarCount(s.Hive), out var n0) && n0 >= s.StarNeed);
-        return star && (needs.Length > 0 || s.StarNeed > 0 || s.WaitsFor is not null) && needs.All(n => snap[n.Buff] is { Active: true } b && b.Seconds > 0.1 && (b.Stacks ?? 0) >= n.Need);
-    }
-
-    /// <summary>Er boostet på vej op? Så ledes der allerede efter en Smiley, og signalet kommer i samme øjeblik, det er stort nok.</summary>
-    public static bool IsNear(Snapshot snap, Settings s) => !s.SmileyAuto || PollenBoost.Total(PollenBoost.Parts(snap)) >= Math.Max(1.5, s.SmileyBoost * 0.3);
-
-    /// <summary>Tid til, at reglen ikke længere er opfyldt.</summary>
-    public static double? SecondsLeft(Snapshot snap, Settings s)
-    {
-        double? left = s.SmileyAuto ? PollenBoost.SecondsAbove(PollenBoost.Parts(snap), s.SmileyBoost) : Needs(s).Select(n => (double?)snap[n.Buff].Seconds).Min();
-        return s.WaitsFor is { } star0 && snap[star0] is { Active: true, Timed: true } pop ? Math.Min(left ?? pop.Seconds, pop.Seconds) : left;
-    }
-
-    /// <summary>Reglen skrevet som en sætning til menuen.</summary>
-    public static string Describe(Settings s)
-    {
-        string field = (s.WaitsFor is null ? "" : s.White ? ", Gummy Star is active" : ", Pop Star is active") + (s.SmileyOnField ? " and a Smiley is on the field" : "");
-        if (s.SmileyAuto) return $"Lights up when your pollen boost reaches x{s.SmileyBoost}{field}.";
-        var parts = Needs(s).Select(n => $"{n.Buff.Label} x{n.Need}").ToList();
-        if (s.StarNeed > 0) parts.Add($"{(s.Blue ? "Pop" : s.White ? "Gummy" : "Scorch")} count {s.StarNeed}");
-        if (parts.Count == 0 && s.WaitsFor is not null) return $"Lights up when {(s.White ? "Gummy" : "Pop")} Star is active" + (s.SmileyOnField ? " and a Smiley is on the field." : ".");
-        return parts.Count == 0 ? "Pick at least one buff, or the signal never lights up." : "Lights up at: " + string.Join(" + ", parts) + field;
-    }
-}
-
 /// <summary>Styrer vinduerne og stemmen og fodrer dem med aflæsninger (eller demo-tal).</summary>
 public sealed class Overlay
 {
     private readonly Settings _settings;
     private readonly BuffReader _reader;
     private readonly TilesWindow _tiles;
-    private readonly SmileyWindow _smiley;
     private readonly SignalWindow _signal;
     private readonly BoostWindow _boost;
     private readonly StingerMacroWindow _stingerSign;
     private readonly TimerWindow _timers;
     private readonly LootWindow _wax, _macro;
     private readonly RateWindow[] _lenses;
-    private readonly Announcer _announcer;
+    private readonly Announcer _announcer; private readonly RoundAlarm _rounds = new();
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private double _lastTop;
 
     public Overlay(Settings settings, BuffReader reader)
     {
         _settings = settings; _reader = reader;
-        _tiles = new TilesWindow(settings); _smiley = new SmileyWindow(settings); _signal = new SignalWindow(settings); _boost = new BoostWindow(settings); _stingerSign = new StingerMacroWindow(settings); _timers = new TimerWindow(settings); _wax = new LootWindow(settings, false); _macro = new LootWindow(settings, true); _lenses = Enum.GetValues<Lens>().Select(l => new RateWindow(settings, l)).ToArray();
+        _tiles = new TilesWindow(settings); _signal = new SignalWindow(settings); _boost = new BoostWindow(settings); _stingerSign = new StingerMacroWindow(settings); _timers = new TimerWindow(settings); _wax = new LootWindow(settings, false); _macro = new LootWindow(settings, true); _lenses = Enum.GetValues<Lens>().Select(l => new RateWindow(settings, l)).ToArray();
         Speaker = new Speaker(settings); _announcer = new Announcer(settings, Speaker.Say);
         var tick = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(33) };
         // Lupperne følger med hver gang. Fliserne skifter højst ti gange i sekundet, for at tegne dem koster mest.
@@ -743,7 +744,9 @@ public sealed class Overlay
     public Speaker Speaker { get; }
 
     /// <summary>Trykker på Stinger-slottet med faste mellemrum, når brugeren har tændt den. I test kan den aldrig trykke.</summary>
-    public StingerMacro AutoStinger { get; } = Settings.TestMode ? new StingerMacro(() => false, _ => { }) : new StingerMacro();
+    /// <summary>De to Hotbar macroer. De deles om turen, så der aldrig bliver trykket to steder på samme tid.</summary>
+    public StingerMacro[] Macros { get; } = NewMacros();
+    private static StingerMacro[] NewMacros() { var turns = new StingerMacro.Turns(); return [.. Enumerable.Range(0, StingerMacro.Macros).Select(_ => Settings.TestMode ? new StingerMacro(() => false, _ => { }, turns: turns) : new StingerMacro(turns: turns))]; }
 
     /// <summary>De boosts, der er målt.</summary>
     public BoostLog Boosts { get; } = new();
@@ -757,15 +760,12 @@ public sealed class Overlay
         Refresh();
     }
 
-    /// <summary>Menuen viser, om der ligger en Smiley, så der skal ledes hele tiden.</summary>
-    public bool WatchField { get; set; }
-
     public bool Moving { set { foreach (var w in Floating) w.Moving = value; Refresh(); } }
 
-    private FloatingWindow[] Floating => [_tiles, .. _tiles.Loose, _smiley, _signal, _boost, _stingerSign, _timers, _wax, _macro, .. _lenses];
+    private FloatingWindow[] Floating => [_tiles, .. _tiles.Loose, _signal, _boost, _stingerSign, _timers, _wax, _macro, .. _lenses];
     internal IEnumerable<Window> Windows => Floating;
 
-    public Snapshot Current() => _settings.Demo ? Demo(_clock.Elapsed.TotalSeconds, _settings.Hive) : _reader.Current();
+    public Snapshot Current() => _settings.Demo ? Demo(_clock.Elapsed.TotalSeconds, _settings.Hive, _settings.Others) : _reader.Current();
 
     /// <summary>Samler alle fliserne i gruppen igen.</summary>
     public void Regroup() { _settings.TilePlaces.Clear(); Refresh(); }
@@ -774,7 +774,7 @@ public sealed class Overlay
 
     public void ResetPlaces()
     {
-        _settings.SignalLeft = _settings.SignalTop = null;
+        _settings.SignalLeft = _settings.SignalTop = _settings.LineupLeft = _settings.LineupTop = null;
         _settings.TilePlaces.Clear();
         _settings.TilesLeft = _settings.TilesTop = _settings.BannerLeft = _settings.BannerTop = _settings.RateLeft = _settings.RateTop = _settings.PollenLeft = _settings.PollenTop =
             _settings.GummyLeft = _settings.GummyTop = _settings.PopLeft = _settings.PopTop = _settings.StarSawLeft = _settings.StarSawTop = _settings.CoconutLeft = _settings.CoconutTop =
@@ -783,28 +783,47 @@ public sealed class Overlay
     }
 
     /// <summary>Flytter alle vinduer derhen, hvor indstillingerne siger. Bruges også, når der skiftes profil.</summary>
-    public void PlaceAll() { _tiles.PlaceTiles(); _smiley.Center(); _signal.Center(); _boost.PlaceBoost(); _stingerSign.PlaceSign(); _timers.PlaceTimers(); _wax.PlaceLoot(); _macro.PlaceLoot(); foreach (var l in _lenses) l.PlaceRate(); }
+    public void PlaceAll() { _spread = ""; _tiles.PlaceTiles(); _signal.Center(); _boost.PlaceBoost(); _stingerSign.PlaceSign(); _timers.PlaceTimers(); _wax.PlaceLoot(); _macro.PlaceLoot(); foreach (var l in _lenses) l.PlaceRate(); }
 
     public void Refresh()
     {
         double now = _clock.Elapsed.TotalSeconds;
-        _reader.Hive = _settings.Hive;
+        _reader.Hive = _settings.Hive; if (!_settings.Others.SetEquals(_reader.Others)) _reader.Others = [.. _settings.Others]; Catalog.UseTimes(_settings.BuffTimes);
         var snap = Current(); _popStar = snap[Catalog.StarOf(_settings.Hive)]; _popEnd = now + _popStar.Seconds;
         if (_settings.White && _popStar is { Active: true, Timed: true }) _gummyBack = _popEnd + 60 - Catalog.GummyStar.Duration;
         _tiles.GummyWait = _settings.White && _gummyBack > now ? _gummyBack - now : null;
         _tiles.Update(snap);
-        _reader.WatchField = _settings.SmileyOnField && !_settings.Demo && (WatchField || (_settings.ShowSmiley && SmileyRule.IsNear(snap, _settings)));
-        _smiley.Update(snap, now, _settings.Demo || _reader.SmileyOnField); _signal.Update(snap, now, _settings.Demo ? null : _reader.XFlameGone); _boost.Update(_reader.Meter, _reader.Now); _stingerSign.Update(AutoStinger); _timers.Update(_reader.Timers, _reader.RobloxFound); _wax.Update(_reader.Loot, _reader.RobloxFound); _macro.Update(_reader.Resources, _reader.RobloxFound); OwnWindows(); // straks, så signalets egen Smiley aldrig bliver læst som en på fieldet
+        _signal.Update(snap, now, _settings.Demo ? null : _reader.XFlameGone); _boost.Update(_reader.Meter, _reader.Now); _stingerSign.Update(Macros); _timers.Update(_reader.Timers, _reader.RobloxFound); _wax.Update(_reader.Loot, _reader.RobloxFound); _macro.Update(_reader.Resources, _reader.RobloxFound); OwnWindows(); // straks, så Apollos egne skilte aldrig bliver læst som en del af spillet
         var spec = new ZoomSpec(_settings.RateWidth, _settings.RateHeight, _settings.RateMoveX, _settings.RateMoveY);
         if (_reader.Zoom != spec) _reader.Zoom = spec;
         _reader.WatchCounters = _settings is { ShowOverlay: true, ShowRate: true } && ((_settings.Blue ? _settings.ShowPop : _settings.ShowStarSaw) || _settings.ShowCoconut || (_settings.White && _settings.ShowGummy));
         _reader.WatchIcons = _settings is { ShowOverlay: true, ShowRate: true } && (_settings.ShowStinger || _settings.ShowFieldBoost || _settings.ShowSmoothie || _settings.ShowPurple); _reader.WatchDrinks = _settings.ShowSmoothie || _settings.ShowPurple;
         if (!_settings.BoostFields.SetEquals(_reader.BoostFields)) _reader.BoostFields = _settings.BoostFields.ToArray();
         _reader.WatchLoot = _settings.TrackWax; _reader.WatchMacro = _settings.TrackMacro; _reader.WatchTimers = _settings.ShowTimers;
+        _reader.WatchRound = _settings is { ShowIncoming: true, SignalCog: true } || _settings is { Voice: true, VoiceCog: true }; Round(_reader.Round, now);
         RefreshLenses();
-        _announcer.Update(snap, now);
-        OwnWindows();
+        _announcer.Update(snap, now, _settings.Demo ? null : _reader.XFlameGone);
+        Spread(); OwnWindows();
         if (now - _lastTop > 2) { _lastTop = now; foreach (var w in Floating) w.KeepOnTop(); }
+    }
+
+    /// <summary>Runden i Robo Bear Challenge. Er den ny, og kan der komme en Golden Cogmower i den, siger stemmen til én gang, og beskeden står der, til runden er slut.</summary>
+    internal void Round(int? round, double now) { bool begins = _rounds.Begins(round); _signal.CogRound(round, begins, now); if (begins) _announcer.CogRound(); }
+
+    private string _spread = "";
+    /// <summary>Vinduer, brugeren ikke selv har flyttet, må ikke ligge oven i de andre. Ses kun efter, når et vindue kommer, går eller skifter størrelse.</summary>
+    private void Spread()
+    {
+        if (FloatingWindow.OffScreen) return;
+        var all = Floating.Where(w => w != _signal && w.IsVisible).Select(w => (Window: w, Area: w.ScreenArea())).Where(w => w.Area is not null).Select(w => (w.Window, Area: w.Area!.Value)).ToArray();
+        if (all.Any(w => w.Window.Dragging)) return;
+        string now = string.Join("|", all.Select(w => $"{w.Window.Title}{w.Area.Width}x{w.Area.Height}{(w.Window.Yields ? "y" : "")}")); if (now == _spread) return; _spread = now;
+        var taken = all.Where(w => !w.Window.Yields).Select(w => w.Area).ToList(); var screens = FloatingWindow.Screens();
+        foreach (var (window, area) in all.Where(w => w.Window.Yields))
+        {
+            var to = Spots.Find(area, window.Wish, taken, screens, FloatingWindow.PixelScale); if (to != area.Location) window.MoveTo(to.X, to.Y);
+            taken.Add(new D.Rectangle(to, area.Size));
+        }
     }
 
     private void OwnWindows() => _reader.SetOwnWindows(Floating.Select(w => w.ScreenArea()).OfType<D.Rectangle>().ToArray());
@@ -833,7 +852,7 @@ public sealed class Overlay
     }
 
     /// <summary>Opdigtede tal, så man kan indstille fliserne uden at spille.</summary>
-    private static Snapshot Demo(double t, string hive)
+    private static Snapshot Demo(double t, string hive, IReadOnlyCollection<string> others)
     {
         BuffState Run(double duration, int stacks, double offset)
         {
@@ -846,10 +865,16 @@ public sealed class Overlay
             ["haste"] = Run(20, 10, 5), ["melody"] = Run(30, 1, 31), ["focus"] = Run(20, 1 + (int)(t / 2) % 10, 3), ["redboost"] = Run(15, 4, 2),
             ["flameheat"] = Run(20, 1, 9), ["darkheat"] = new(true, 1 + (int)(t / 3) % 12, 0, 1, false), ["flamefuel"] = Run(15, 1, 7), ["rage"] = Run(45, 2, 15),
             ["pollenmark"] = new(true, 3, 0, 1, false), ["honeymark"] = new(true, 1, 0, 1, false), ["blackbear"] = Run(30, 1, 8), ["brownbear"] = Run(30, 1, 27), ["pandabear"] = Run(30, 1, 16), ["polar"] = Run(30, 1, 12), ["motherbear"] = Run(30, 1, 22), ["sciencebear"] = Run(30, 1, 4), ["corruption"] = new(true, 11, 0, 1, false),
-            ["popstar"] = Run(45, 20 + (int)(t * 2) % 90, 33), ["gummystar"] = Run(45, 5 + (int)(t * 2) % 90, 33), ["gummyball"] = Run(12, 60 + (int)(t * 40) % 940, 4), ["gummycombo"] = Run(8, 30 + (int)(t * 55) % 970, 6), ["whiteboost"] = Run(15, 1 + (int)(t / 3) % 10, 1), ["coconutcombo"] = new(true, 1 + (int)(t * 2) % 100, 0, 1, false), ["cloudboost"] = Run(8, 1, 3), ["stinger"] = Run(30, 1, 11), ["whitepetal"] = new(true, 1 + (int)(t / 2) % 30, 0, 1, false), ["blackpetal"] = new(true, 1 + (int)(t / 4) % 9, 0, 1, false), ["guidingstar"] = new(true, 1, 0, 1, false), ["blueboost"] = Run(15, 1 + (int)(t / 2) % 10, 2), ["bloat"] = new(true, 1, 0, 0.2 + t % 60 / 80, false), ["aura"] = new(true, 1 + (int)(t / 3) % 10, 0, 1, false), ["tide"] = new(true, 1, 0, 1, false)
+            ["popstar"] = Run(45, 20 + (int)(t * 2) % 90, 33), ["gummystar"] = Run(45, 5 + (int)(t * 2) % 90, 33), ["gummyball"] = Run(12, 60 + (int)(t * 40) % 940, 4), ["gummycombo"] = Run(8, 30 + (int)(t * 55) % 970, 6), ["whiteboost"] = Run(15, 1 + (int)(t / 3) % 10, 1), ["coconutcombo"] = new(true, 1 + (int)(t * 2) % 100, 0, 1, false), ["cloudboost"] = Run(8, 1, 3), ["stinger"] = Run(30, 1, 11), ["whitepetal"] = new(true, 1 + (int)(t / 2) % 30, 0, 1, false), ["blackpetal"] = new(true, 1 + (int)(t / 4) % 9, 0, 1, false), ["guidingstar"] = new(true, 1, 0, 1, false), ["blueboost"] = Run(15, 1 + (int)(t / 2) % 10, 2), ["bloat"] = new(true, 1, 0, 0.2 + t % 60 / 80, false), ["aura"] = new(true, 1 + (int)(t / 3) % 10, 0, 1, false), ["blessing"] = new(true, 40 + (int)(t / 6) % 20, 0, 1, false), ["tide"] = new(true, 1, 0, 1, false)
         };
-        foreach (var b in Catalog.Buffs) if (!Catalog.Fits(b.Hive, hive)) buffs.Remove(b.Id);
-        return new Snapshot(buffs, hive == Catalog.Blue ? new Dictionary<string, int?> { ["pop"] = (int)(t * 2 + 10) % 31, ["bubblebombs"] = (int)(t * 1.5) % 26, ["drain"] = (int)(t * 1.2 + 5) % 31, ["coconut"] = (int)(t * 1.1 + 8) % 41 }
-            : hive == Catalog.White ? new Dictionary<string, int?> { ["gummy"] = 75, ["gummymorph"] = (int)(t * 2 + 6) % 31, ["starsaw"] = (int)(t / 4) % 3, ["inspirecoco"] = (int)(t / 2) % 5, ["petalstorm"] = (int)(t * 1.5) % 31, ["coconut"] = (int)(t * 1.1 + 8) % 41 } : new Dictionary<string, int?> { ["xflame"] = (int)(t * 1.5) % 26, ["scorch"] = (int)(t * 2 + 10) % 31 });
+        foreach (var b in Catalog.Buffs) if (!Catalog.Fits(b.Hive, hive) && !others.Contains(b.Id)) buffs.Remove(b.Id);
+        var counters = new Dictionary<string, int?>
+        {
+            ["pop"] = (int)(t * 2 + 10) % 31, ["bubblebombs"] = (int)(t * 1.5) % 26, ["drain"] = (int)(t * 1.2 + 5) % 31, ["coconut"] = (int)(t * 1.1 + 8) % 41,
+            ["gummy"] = 75, ["gummymorph"] = (int)(t * 2 + 6) % 31, ["starsaw"] = (int)(t / 4) % 3, ["inspirecoco"] = (int)(t / 2) % 5, ["petalstorm"] = (int)(t * 1.5) % 31,
+            ["xflame"] = (int)(t * 1.5) % 26, ["scorch"] = (int)(t * 2 + 10) % 31,
+        };
+        foreach (string id in counters.Keys.ToArray()) if (!others.Contains(id) && !Catalog.CountersFor(hive).Any(c => c.Id == id) && !(id == "coconut" && hive == Catalog.Blue)) counters.Remove(id);
+        return new Snapshot(buffs, counters, hive);
     }
 }

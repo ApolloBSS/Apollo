@@ -7,17 +7,25 @@ using System.Threading;
 namespace BssOverlay;
 
 /// <summary>
-/// Afspiller de indbyggede stemmeklip (Google Oversæt-stemmen; dem til blå og hvid hive er Windows' egen). Der bruges ikke internet. Klippene ligger i hukommelsen og afspilles
+/// Afspiller de indbyggede stemmeklip. "Classic" er Google Oversæt-stemmen i alle klip. De andre er lavet med den frie model Kokoro. Der bruges ikke internet. Klippene ligger i hukommelsen og afspilles
 /// på den højttaler, Windows bruger lige nu, så det virker også, når man skifter headset, mens Apollo er åben.
 /// </summary>
 public sealed class Speaker(Settings settings)
 {
     public const string Precision = "precision", Star = "scorch", StarEnding = "scorch_end", StarIncoming = "scorch_incoming", CoconutIncoming = "coconut_incoming",
         PopStar = "pop", PopEnding = "pop_end", PopIncoming = "pop_incoming", Bombs = "bombs", Drain = "drain", AuraFull = "aura",
-        GummyStar = "gummy", GummyEnding = "gummy_end", GummyIncoming = "gummy_incoming";
+        GummyStar = "gummy", GummyEnding = "gummy_end", GummyIncoming = "gummy_incoming", Cog = "cog", XFlame = "xflame", DarkFlames = "dark", Rage = "end_rage";
     /// <summary>De tre beskeder om hivens egen stjerne: den starter, den er ved at slutte, og den er lige ved at komme.</summary>
     public static (string Begins, string Ends, string Comes) StarOf(string hive) => hive == Catalog.Blue ? (PopStar, PopEnding, PopIncoming) : hive == Catalog.White ? (GummyStar, GummyEnding, GummyIncoming) : (Star, StarEnding, StarIncoming);
-    public static readonly string[] All = [Precision, Star, StarEnding, StarIncoming, CoconutIncoming, PopStar, PopEnding, PopIncoming, Bombs, Drain, AuraFull, GummyStar, GummyEnding, GummyIncoming];
+    public static readonly string[] All = [Precision, Star, StarEnding, StarIncoming, CoconutIncoming, PopStar, PopEnding, PopIncoming, Bombs, Drain, AuraFull, GummyStar, GummyEnding, GummyIncoming, Cog, XFlame, DarkFlames, Rage];
+
+    public const string Classic = "classic";
+    /// <summary>De stemmer, man kan vælge. Hver har alle klippene.</summary>
+    public static readonly (string Id, string Name, string About)[] Voices =
+    [
+        (Classic, "Classic", "The first one"), ("michael", "Michael", "American man"), ("onyx", "Onyx", "Deep man"),
+        ("heart", "Heart", "American woman"), ("emma", "Emma", "British woman"), ("george", "George", "British man"),
+    ];
 
     private readonly BlockingCollection<(string Clip, long At)> _line = [];
     private Thread? _thread;
@@ -42,20 +50,20 @@ public sealed class Speaker(Settings settings)
     private void Loop()
     {
         foreach (var (clip, at) in _line.GetConsumingEnumerable())
-            if (Environment.TickCount64 - at < 4000) _failed = !Play(clip, settings.VoiceVolume);
+            if (Environment.TickCount64 - at < 4000) _failed = !Play(clip, settings.VoiceVolume, settings.VoiceName);
     }
 
     /// <summary>Et almindeligt lydklip (WAV) med lydstyrken regnet ind.</summary>
-    internal static byte[] Sound(string clip, double volume)
+    internal static byte[] Sound(string clip, double volume, string voice = Classic)
     {
-        using var from = Catalog.IconStream("say_" + clip); var wav = new byte[from.Length]; from.ReadExactly(wav);
+        using var from = Catalog.IconStream(voice == Classic ? "say_" + clip : $"say_{voice}_{clip}"); var wav = new byte[from.Length]; from.ReadExactly(wav);
         var samples = MemoryMarshal.Cast<byte, short>(wav.AsSpan(44)); double k = Math.Clamp(volume / 100, 0, 1);
         for (int i = 0; i < samples.Length; i++) samples[i] = (short)(samples[i] * k);
         return wav;
     }
 
     /// <summary>Venter, til klippet er færdigt. Falsk, hvis Windows ikke kunne afspille det.</summary>
-    internal static bool Play(string clip, double volume) => PlaySound(Sound(clip, volume), IntPtr.Zero, 0x0004 | 0x0002); // fra hukommelsen, og intet bip ved fejl
+    internal static bool Play(string clip, double volume, string voice = Classic) => PlaySound(Sound(clip, volume, voice), IntPtr.Zero, 0x0004 | 0x0002); // fra hukommelsen, og intet bip ved fejl
 
     [DllImport("winmm.dll", SetLastError = true)] private static extern bool PlaySound(byte[] sound, IntPtr module, int flags);
 }
@@ -63,27 +71,32 @@ public sealed class Speaker(Settings settings)
 /// <summary>Bestemmer, hvornår der skal siges noget. Hver besked kommer én gang pr. nedtælling.</summary>
 public sealed class Announcer(Settings settings, Action<string> speak)
 {
-    private readonly EndAlarm _precisionEnd = new(), _starEnd = new();
+    private readonly EndAlarm _precisionEnd = new(), _starEnd = new(), _rageEnd = new();
     private bool _starOn;
     private double _starSeen = double.NegativeInfinity;
-    private readonly CountAlarm _scorch = new(), _coconut = new(), _bombs = new(), _drain = new(), _aura = new();
+    private readonly CountAlarm _scorch = new(), _coconut = new(), _bombs = new(), _drain = new(), _aura = new(), _ember = new();
+    private readonly XFlame _flame = new(); private double _darkTold = double.NegativeInfinity;
     /// <summary>Så meget før den fulde tæller siges der til.</summary>
     private const int Before = 5;
     private double _auraAt = double.NegativeInfinity;
     /// <summary>Så længe Precision er ved at løbe ud, siges det igen med dette mellemrum.</summary>
     public const double RepeatEvery = 3;
-    private double _repeatAt = double.PositiveInfinity;
+    private double _repeatAt = double.PositiveInfinity; private static bool RageFull(BuffState s) => s.Stacks is null or >= 4; // et tal, der ikke kan læses, tier den ikke på grund af
 
     private void say(string clip) { if (settings.Voice) speak(clip); }
 
-    public void Update(Snapshot snap, double now)
+    /// <summary>En runde, hvor der kan komme en Golden Cogmower, er begyndt.</summary>
+    public void CogRound() { if (settings.VoiceCog) say(Speaker.Cog); }
+
+    /// <param name="gone">Er X-Flame-cirklen blevet bleg lige nu? Se <see cref="XFlame.Update"/>.</param>
+    public void Update(Snapshot snap, double now, bool? gone = null)
     {
         var p = snap[Catalog.Precision];
         if (_precisionEnd.Reached(p, settings.VoiceSeconds, now)) { if (settings.VoicePrecision) say(Speaker.Precision); _repeatAt = now + RepeatEvery; }
         // Fornyes den, eller er den væk, er der ikke mere at sige. Et ikon, der blinker et øjeblik, er ikke væk.
         else if (_precisionEnd.Gone(now) || (p.Active && p.Timed && p.Seconds > settings.VoiceSeconds + 0.5)) _repeatAt = double.PositiveInfinity;
         else if (p.Active && now >= _repeatAt) { _repeatAt = now + RepeatEvery; if (settings.VoicePrecision && settings.VoicePrecisionRepeat) say(Speaker.Precision); }
-
+        if (_rageEnd.Reached(snap[Catalog.Rage], settings.VoiceSeconds, now) && settings.VoiceRage && RageFull(snap[Catalog.Rage])) say(Speaker.Rage);
         if (_coconut.Reached(snap.Counters.GetValueOrDefault("coconut"), settings.VoiceCoconutAt, true, now) && settings.VoiceCoconut) say(Speaker.CoconutIncoming);
         var def = Catalog.StarOf(settings.Hive); var (begins, ends, comes) = Speaker.StarOf(settings.Hive);
         var star = snap[def];
@@ -98,6 +111,14 @@ public sealed class Announcer(Settings settings, Action<string> speak)
         // Tælleren er tæt på de 30, der starter Scorching Star og Pop Star. Gummy Star har intet tal: den er på vej, når cirklen lyser igen efter pausen.
         int? count = snap.Counters.GetValueOrDefault(Catalog.StarCount(settings.Hive)); if (settings.White && star.Active) count = 0; // så den kan siges igen næste gang
         if (_scorch.Reached(count, settings.IncomingAt, !star.Active, now) && settings.VoiceIncoming) say(comes);
+        if (!settings.Blue && !settings.White)
+        {
+            int? x = snap.Counters.GetValueOrDefault("xflame");
+            if (_ember.Reached(x, settings.VoiceFlameAt, true, now) && settings.VoiceFlame) say(Speaker.XFlame);
+            // Siges i samme øjeblik, som beskeden kommer på skærmen, også når den er slået fra.
+            _flame.Update(x, gone ?? x is null, now);
+            if (_flame.Fired > _darkTold && _flame.Now(now, settings.DarkWait)) { _darkTold = _flame.Fired; if (settings.VoiceDark) say(Speaker.DarkFlames); }
+        }
         if (!settings.Blue) return;
         if (_bombs.Reached(snap.Counters.GetValueOrDefault("bubblebombs"), 25 - Before, true, now) && settings.VoiceBombs) say(Speaker.Bombs);
         if (_drain.Reached(snap.Counters.GetValueOrDefault("drain"), 30 - Before, true, now) && settings.VoiceDrain) say(Speaker.Drain);

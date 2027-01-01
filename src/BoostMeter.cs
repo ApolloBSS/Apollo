@@ -12,12 +12,18 @@ namespace BssOverlay;
 
 /// <summary>Et boost, som det ser ud lige nu eller blev til sidst.</summary>
 /// <param name="Spent">Honning, der er brugt undervejs. Den tæller ikke som tabt.</param>
+/// <param name="Blind">Sekunder i starten og slutningen, hvor honningen var dækket. Dem ved vi ikke noget om, så de trækkes fra i gennemsnittet.</param>
 /// <param name="AvgPollen">Pollen pr. sekund i gennemsnit. 0 i boosts, der er målt, før Apollo kunne det.</param>
-public sealed record BoostRun(DateTime When, double Seconds, long? Start, long? End, long Spent, long PeakHoney, long PeakPollen, long AvgPollen = 0)
+/// <param name="Shown">Er peak det højeste tal, spillet viste? I ældre boosts var det det største hop på ét sekund, og det var alt for højt, så det vises ikke.</param>
+public sealed record BoostRun(DateTime When, double Seconds, long? Start, long? End, long Spent, long PeakHoney, long PeakPollen, long AvgPollen = 0, double Blind = 0, bool Shown = false)
 {
     public long? Earned => End - Start + Spent;
-    /// <summary>Honning pr. sekund i gennemsnit: alt det, man har tjent, delt med tiden.</summary>
-    public long AvgHoney => Earned is { } e && Seconds >= 1 ? (long)(e / Seconds) : 0;
+    /// <summary>Honning pr. sekund i gennemsnit: alt det, man har tjent, delt med den tid, honningen kunne ses i.</summary>
+    public long AvgHoney => Earned is { } e && Seconds - Blind >= 1 ? (long)(e / (Seconds - Blind)) : 0;
+
+    /// <summary>Spillets tal stiger langsomt, så i et meget kort boost kan gennemsnittet nå at være højere.</summary>
+    public long TopHoney => !Shown ? 0 : Seconds >= 3 ? Math.Max(PeakHoney, AvgHoney) : PeakHoney;
+    public long TopPollen => !Shown ? 0 : Seconds >= 3 ? Math.Max(PeakPollen, AvgPollen) : PeakPollen;
 
     public static string Full(long? n) => n is { } v ? v.ToString("N0", CultureInfo.InvariantCulture) : "-";
     public static string PerSecond(long n) => n > 0 ? Full(n) : "-";
@@ -34,7 +40,7 @@ public sealed record BoostRun(DateTime When, double Seconds, long? Start, long? 
 }
 
 /// <summary>
-/// Måler et boost fra brugeren trykker start, til han trykker stop: honning før og efter og det højeste pr. sekund.
+/// Måler et boost fra brugeren trykker start, til han trykker stop: honning før og efter og det højeste tal pr. sekund, spillet viste.
 /// Læserens tråd fodrer den med tal, og menuen og vinduet på skærmen viser dem.
 /// </summary>
 public sealed class BoostMeter
@@ -64,8 +70,11 @@ public sealed class BoostMeter
 
     public BoostRun Now(double now)
     {
-        lock (_lock) return new BoostRun(_when, (_running ? now : _to) - _from, _count.Start, _count.End, _count.Spent, _count.Peak, _pollen.Best, _pollen.Average);
+        lock (_lock) return new BoostRun(_when, (_running ? now : _to) - _from, _count.Start, _count.End, _count.Spent, _honey.Top, _pollen.Top, _pollen.Average, Blind(_running ? now : _to), true);
     }
+
+    /// <summary>Er honningen dækket midt i det hele, kommer den med bagefter. Kun før det første og efter det sidste tal mangler den.</summary>
+    private double Blind(double end) { double Long(double s) => s > 1.5 ? s : 0; return double.IsNaN(_count.Began) ? 0 : Long(_count.Began - _from) + Long(end - _count.Seen); }
 
     /// <summary>HPS og PPS lige nu og kurven indtil nu.</summary>
     public BoostLive Live(double now)
@@ -214,6 +223,7 @@ public sealed class BoostWindow : FloatingWindow
         PlaceBoost();
     }
 
+    internal override bool Yields => _settings.BoostLeft is null;
     public void PlaceBoost() => Place(_settings.BoostLeft, _settings.BoostTop, 24, SystemParameters.PrimaryScreenHeight * 0.42);
 
     protected override void Moved(double left, double top) { _settings.BoostLeft = left; _settings.BoostTop = top; }
@@ -231,12 +241,12 @@ public sealed class BoostWindow : FloatingWindow
             _earned.Text = run.Earned is { } e ? $"+{BoostRun.Short(e)} honey" : "Looking for honey";
             _second.Text = on ? "Honey now" : "End honey";
             _values[0].Text = BoostRun.Full(run.Start); _values[1].Text = BoostRun.Full(run.End);
-            _values[2].Text = run.PeakHoney > 0 ? BoostRun.Full(run.PeakHoney) + "/sec" : "-"; _values[3].Text = run.AvgHoney > 0 ? BoostRun.Full(run.AvgHoney) + "/sec" : "-";
+            _values[2].Text = run.TopHoney > 0 ? BoostRun.Full(run.TopHoney) + "/sec" : "-"; _values[3].Text = run.AvgHoney > 0 ? BoostRun.Full(run.AvgHoney) + "/sec" : "-";
             _scale.Width = 330 * _settings.BoostSize / 100;
         }
-        if (show != IsVisible) { if (show) Show(); else Hide(); }
+        Appear(show);
     }
 
     /// <summary>Opdigtede tal, så man kan se og flytte vinduet uden at booste.</summary>
-    private static readonly BoostRun Example = new(DateTime.MinValue, 154, 175_333_611_296_337, 175_339_543_803_454, 0, 89_441_314, 57_257_082, 31_206_500);
+    private static readonly BoostRun Example = new(DateTime.MinValue, 154, 175_333_611_296_337, 175_339_543_803_454, 0, 89_441_314, 57_257_082, 31_206_500, 0, true);
 }

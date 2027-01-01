@@ -172,7 +172,7 @@ public sealed class BarText
             return OcrEngine.TryCreateFromLanguage(new Windows.Globalization.Language("en-US")) ?? OcrEngine.TryCreateFromUserProfileLanguages()
                 ?? OcrEngine.AvailableRecognizerLanguages.Select(OcrEngine.TryCreateFromLanguage).FirstOrDefault(e => e is not null);
         }
-        catch (Exception e) when (e is System.Runtime.InteropServices.COMException or TypeLoadException or UnauthorizedAccessException) { return null; }
+        catch (Exception e) when (e is not OutOfMemoryException) { return null; } // mangler tekstgenkendelsen i Windows, virker alt andet stadig
     }
 
     /// <param name="scale">Hvor meget teksten forstørres. To forskellige størrelser giver to uafhængige bud på det samme.</param>

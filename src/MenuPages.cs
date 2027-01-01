@@ -40,7 +40,7 @@ public sealed partial class MenuWindow
             var card = CardOf(side); card.Margin = new Thickness(2); rates.Children.Add(card);
         }
         page.Children.Add(rates);
-        page.Children.Add(Hint("Peak honey is the most you made in one second."));
+        page.Children.Add(Hint("Peak is the highest honey and pollen per second the game showed."));
 
         var honey = new StackPanel(); foreach (string name in new[] { "You made", "Start honey", "End honey", "Time" }) honey.Children.Add(Line(name, name, 16));
         page.Children.Add(CardOf(honey));
@@ -64,7 +64,7 @@ public sealed partial class MenuWindow
     {
         if (_boostList is null) return;
         var meter = _reader.Meter; bool on = meter.Running; _reader.WatchRates = _shownName == "Boost" && WindowState != WindowState.Minimized;
-        _boost.Set(on ? IcoStop : IcoPlay, on ? "Stop boost" : "Start boost", (_boostKey ? "In the game: press F8" : "Click here") + (on ? " when it is over" : " when it begins"), on);
+        _boost.Set(on ? IcoStop : IcoPlay, on ? "Stop boost" : "Start boost", (KeyOf(Hot.Boost) is { } key ? "In the game: press " + key : "Click here") + (on ? " when it is over" : " when it begins"), on);
         // Før det første boost vises det sidste, der er gemt.
         var run = meter.Any ? meter.Now(_reader.Now) : _overlay.Boosts.All.FirstOrDefault(); var live = meter.Live(_reader.Now);
         string state = $"{run}|{live.Hps}|{live.Pps}|{live.GameHps}|{live.GamePps}|{on}|{_overlay.Boosts.All.Count}"; if (state == _boostState) return;
@@ -72,8 +72,8 @@ public sealed partial class MenuWindow
         void Put(string name, string text) => _boostLines[name].Text = text;
         Put("Start honey", on && run?.Start is null ? _reader.RobloxFound ? "Looking for it" : "Waiting for Roblox" : BoostRun.Full(run?.Start)); Put("End honey", BoostRun.Full(run?.End));
         Put("You made", run?.Earned is { } e ? $"+{BoostRun.Full(e)}" + (run.Spent > 0 ? $"  (spent {BoostRun.Short(run.Spent)})" : "") : "-"); Put("Time", run is null ? "-" : BoostRun.Time(run.Seconds));
-        Put("Average honey", BoostRun.PerSecond(run?.AvgHoney ?? 0)); Put("Peak honey", BoostRun.PerSecond(run?.PeakHoney ?? 0));
-        Put("Average pollen", BoostRun.PerSecond(run?.AvgPollen ?? 0)); Put("Peak pollen", BoostRun.PerSecond(run?.PeakPollen ?? 0));
+        Put("Average honey", BoostRun.PerSecond(run?.AvgHoney ?? 0)); Put("Peak honey", BoostRun.PerSecond(run?.TopHoney ?? 0));
+        Put("Average pollen", BoostRun.PerSecond(run?.AvgPollen ?? 0)); Put("Peak pollen", BoostRun.PerSecond(run?.TopPollen ?? 0));
 
         _boostCurves[0].Show(live.Honey); _boostCurves[1].Show(live.Pollen);
         if (!list) return;
@@ -83,7 +83,7 @@ public sealed partial class MenuWindow
             var row = new DockPanel(); var when = Label(b.When.ToString("d MMM HH:mm", CultureInfo.InvariantCulture) + "  ·  " + BoostRun.Time(b.Seconds), 14); when.VerticalAlignment = VerticalAlignment.Center;
             var made = Label($"+{BoostRun.Short(b.Earned)} honey", 15, FontWeights.Bold); DockPanel.SetDock(made, Dock.Right); row.Children.Add(made); row.Children.Add(when);
             string Of(long average, long peak) => $"{(average > 0 ? BoostRun.Short(average) : "-")} average, {(peak > 0 ? BoostRun.Short(peak) : "-")} peak";
-            var rate = Label($"Honey per second: {Of(b.AvgHoney, b.PeakHoney)}\nPollen per second: {Of(b.AvgPollen, b.PeakPollen)}", 13.5);
+            var rate = Label($"Honey per second: {Of(b.AvgHoney, b.TopHoney)}\nPollen per second: {Of(b.AvgPollen, b.TopPollen)}", 13.5);
             var both = new StackPanel(); both.Children.Add(row); both.Children.Add(rate); _boostList.Children.Add(CardOf(both));
         }
         if (_overlay.Boosts.All.Count == 0) _boostList.Children.Add(Hint("No boosts yet."));
@@ -97,7 +97,7 @@ public sealed partial class MenuWindow
         var all = new StackPanel();
         _fieldPick = Label("", 16, FontWeights.Bold); _fieldPick.TextWrapping = TextWrapping.Wrap; _fieldLive = Label("", 14); _fieldLive.TextWrapping = TextWrapping.Wrap;
         var text = new StackPanel(); text.Children.Add(_fieldPick); text.Children.Add(_fieldLive); all.Children.Add(CardOf(text));
-        var grid = new UniformGrid { Columns = 3, Margin = new Thickness(-2, 2, -2, 0) }; var boxes = new List<(string Name, ToggleButton Box)>();
+        var grid = new UniformGrid { Columns = 4, Margin = new Thickness(-2, 2, -2, 0) }; var boxes = new List<(string Name, ToggleButton Box)>();
         void Set() { foreach (var (name, box) in boxes) box.IsChecked = name.Length == 0 ? _settings.BoostFields.Count == 0 : _settings.BoostFields.Contains(name); }
         Add("", "Highest boost", null);
         foreach (string name in FieldBoosts.Names) Add(name, name, RowIcons.BuiltInBoosts.First(i => i.Name == name));
@@ -155,7 +155,7 @@ public sealed partial class MenuWindow
         var page = new StackPanel(); (_timerDot.Parent as Panel)?.Children.Remove(_timerDot); _timerOrder = "";
         _timerStatus = Label("", 15, FontWeights.Bold); _timerStatus.TextWrapping = TextWrapping.Wrap; _timerStatus.Margin = new Thickness(9, 3, 0, 0);
         var status = new DockPanel(); status.Children.Add(_timerDot); status.Children.Add(_timerStatus); page.Children.Add(CardOf(status));
-        page.Children.Add(Hint("Take a dispenser in the game, and its timer starts by itself. Walk past one, and Apollo reads the real time from the box at the top of the game. Is a time wrong? Click Set and type it yourself."));
+        page.Children.Add(Hint("Take a dispenser in the game, and its timer starts by itself. Walk past one, and Apollo reads the real time from the box at the top of the game. Is a time wrong? Click Set and type it yourself. Festive Nymph Blessing is a buff: it counts how long you still have it."));
         // Ét flueben for hele Beesmas. Under det kan man stadig fjerne dem, man ikke bruger.
         var bees = TimerPicks(true); bees.Visibility = _settings.TimerItems.Overlaps(TimerBoard.Beesmas) ? Visibility.Visible : Visibility.Collapsed; var beesHead = Heading("Beesmas"); beesHead.Visibility = bees.Visibility;
         page.Children.Add(Switch("Beesmas (adds all Beesmas dispensers)", bees.Visibility == Visibility.Visible, on =>
@@ -173,10 +173,10 @@ public sealed partial class MenuWindow
 
     private UIElement TimerPicks(bool beesmas)
     {
-        var grid = new UniformGrid { Columns = 3, Margin = new Thickness(-2, 0, -2, 0) };
+        var grid = new UniformGrid { Columns = 4, Margin = new Thickness(-2, 0, -2, 0) };
         foreach (var t in TimerBoard.All.Where(t => t.Beesmas == beesmas))
         {
-            var words = new StackPanel { Margin = new Thickness(7, 2, 0, 0), VerticalAlignment = VerticalAlignment.Center }; words.Children.Add(Label(t.Name, 13.5, FontWeights.Bold)); words.Children.Add(Label(t.Wait, 12));
+            var words = new StackPanel { Margin = new Thickness(7, 2, 0, 0), VerticalAlignment = VerticalAlignment.Center }; words.Children.Add(Label(t.Name, 13.5, FontWeights.Bold)); words.Children.Add(Label(t.Lasts ? "lasts " + t.Wait : t.Wait, 12));
             var line = new StackPanel { Orientation = Orientation.Horizontal }; line.Children.Add(TimerBoard.Icon(t, 26)); line.Children.Add(words);
             var box = new ToggleButton { Content = line, IsChecked = _settings.TimerItems.Contains(t.Name), Style = (Style)Resources["Pick"], Margin = new Thickness(2) }; System.Windows.Automation.AutomationProperties.SetName(box, "Timer " + t.Name);
             box.Click += (_, _) => { if (box.IsChecked == true) _settings.TimerItems.Add(t.Name); else _settings.TimerItems.Remove(t.Name); Changed(); ShowTimers(); };
@@ -212,7 +212,7 @@ public sealed partial class MenuWindow
             }
             if (mine.Length == 0) _timerRows.Children.Add(Hint("Nothing picked yet. Pick some below."));
         }
-        foreach (var t in mine) _timerLines[t.Name].Text = _reader.Timers.Left(t) is { } left ? TimerBoard.Text(left) : "Not started";
+        foreach (var t in mine) _timerLines[t.Name].Text = _reader.Timers.Left(t) is { } left ? TimerBoard.Text(t, left) : "Not started";
     }
 
     // ---------- Puffshroom og Macro ----------
@@ -227,45 +227,68 @@ public sealed partial class MenuWindow
         return PowerBoard("Wax", page);
     }
 
-    private Button? _stingerGo; private TextBlock? _stingerText;
+    private readonly Button?[] _stingerGo = new Button?[StingerMacro.Macros]; private readonly TextBlock?[] _stingerText = new TextBlock?[StingerMacro.Macros];
 
-    /// <summary>Hotbar macro: hvilket slot, hvor tit, og start eller stop.</summary>
+    /// <summary>Hotbar macroerne ved siden af hinanden: hvilke slots, hvor tit, og start eller stop.</summary>
     private UIElement StingerPage()
     {
-        var page = new StackPanel();
-        _stingerGo = TextButton("", ToggleStinger); _stingerGo.MinWidth = 130;
-        _stingerText = Label("", 15, FontWeights.Bold); _stingerText.VerticalAlignment = VerticalAlignment.Center; _stingerText.TextWrapping = TextWrapping.Wrap; _stingerText.Margin = new Thickness(0, 3, 8, 0);
-        var row = new DockPanel(); DockPanel.SetDock(_stingerGo, Dock.Right); row.Children.Add(_stingerGo); row.Children.Add(_stingerText); page.Children.Add(CardOf(row));
-        page.Children.Add(Heading("Which slot should it press?"));
-        var slots = new UniformGrid { Columns = StingerMacro.Slots, Margin = new Thickness(-2, 0, -2, 0) };
+        var page = new StackPanel(); page.Children.Add(Two(MacroPart(0), MacroPart(1)));
+        page.Children.Add(Hint("Apollo presses your slot keys for you, one at a time, and only while Roblox is in front. You can run both at the same time. They are always off when Apollo opens."));
+        page.Children.Add(Hint("Careful: they use up what is in those slots, and they type the numbers if you are chatting. Roblox or the game may not allow macros, so use them at your own risk."));
+        ShowStinger();
+        return Page("Hotbar macro", Scroll(page));
+    }
+
+    private StackPanel MacroPart(int macro)
+    {
+        // Læses hver gang, for en profil eller en oprydning kan have skiftet listerne ud.
+        HashSet<int> Chosen() => _settings.Hotbar(macro).Slots; int[] Every() => _settings.Hotbar(macro).Every;
+        var page = new StackPanel(); page.Children.Add(Heading($"Macro {macro + 1}"));
+        var go = _stingerGo[macro] = TextButton("", () => ToggleStinger(macro)); go.MinWidth = 104; go.VerticalAlignment = VerticalAlignment.Center;
+        var text = _stingerText[macro] = Label("", 14, FontWeights.Bold); text.VerticalAlignment = VerticalAlignment.Center; text.TextWrapping = TextWrapping.Wrap; text.Margin = new Thickness(0, 3, 8, 0);
+        // To linjer fra start, så siden ikke hopper, når den bliver tændt.
+        var row = new DockPanel { MinHeight = 42 }; DockPanel.SetDock(go, Dock.Right); row.Children.Add(go); row.Children.Add(text); page.Children.Add(CardOf(row));
+        page.Children.Add(Heading("Which slots?"));
+        var slots = new UniformGrid { Columns = 4, Margin = new Thickness(-2, 0, -2, 0) };
+        var times = new StackPanel();
+        // En skyder for hvert valgt slot. De andre fylder ikke noget.
+        void ShowTimes()
+        {
+            times.Children.Clear();
+            if (Chosen().Count == 0) { times.Children.Add(Hint("Pick one or more slots first.")); return; }
+            foreach (int slot in Chosen().Order())
+            {
+                var bar = Slide($"Slot {slot} every", 0, StingerMacro.Times.Length - 1, 1, StingerMacro.Nearest(Every()[slot - 1]), v => StingerMacro.Say(StingerMacro.Times[(int)Math.Round(v)]), v => Every()[slot - 1] = StingerMacro.Times[(int)Math.Round(v)]);
+                times.Children.Add(bar);
+            }
+        }
         for (int i = 1; i <= StingerMacro.Slots; i++)
         {
             int slot = i; var number = Label(i.ToString(), 17, FontWeights.Bold); number.HorizontalAlignment = HorizontalAlignment.Center; number.Margin = new Thickness(0, 3, 0, 0);
-            var box = new RadioButton { Content = number, GroupName = "stingerslot", IsChecked = _settings.AutoStingerSlot == i, Style = (Style)Resources["Choice"], Margin = new Thickness(2) };
-            System.Windows.Automation.AutomationProperties.SetName(box, "Macro slot " + i);
-            box.Checked += (_, _) => { _settings.AutoStingerSlot = slot; Changed(); };
+            var box = new ToggleButton { Content = number, IsChecked = Chosen().Contains(i), Style = (Style)Resources["Pick"], Margin = new Thickness(2) };
+            System.Windows.Automation.AutomationProperties.SetName(box, $"Macro {macro + 1} slot {i}");
+            box.Click += (_, _) => { if (box.IsChecked == true) Chosen().Add(slot); else Chosen().Remove(slot); ShowTimes(); Changed(); };
             slots.Children.Add(box);
         }
         page.Children.Add(slots);
         page.Children.Add(Heading("How often?"));
-        page.Children.Add(Slide("Press it every", StingerMacro.Shortest, StingerMacro.Longest, 1, _settings.AutoStingerEvery, v => $"{v:0} sec", v => _settings.AutoStingerEvery = (int)Math.Round(v)));
-        page.Children.Add(Hint("Apollo presses your slot key for you, and only while Roblox is in front. It is always off when Apollo opens. Made for Stingers, but it works for anything in your hotbar."));
-        page.Children.Add(Hint("Careful: it uses up what is in that slot, and it types the number if you are chatting. Roblox or the game may not allow macros, so use it at your own risk."));
-        ShowStinger();
-        return Board("Hotbar macro", Scroll(page));
+        ShowTimes(); page.Children.Add(times);
+        return page;
     }
 
-    /// <summary>F9 eller knappen.</summary>
-    internal void ToggleStinger() { _overlay.AutoStinger.Toggle(); _overlay.Refresh(); ShowStinger(); }
+    /// <summary>F9, Ctrl + F9 eller knappen.</summary>
+    internal void ToggleStinger(int macro) { _overlay.Macros[macro].Toggle(); _overlay.Refresh(); ShowStinger(); }
 
     private void ShowStinger()
     {
-        if (_stingerGo is null || _stingerText is null) return;
-        var m = _overlay.AutoStinger; string key = _stingerKey ? " (F9)" : "";
-        _stingerGo.Content = (m.On ? "Stop" : "Start") + key;
-        System.Windows.Automation.AutomationProperties.SetName(_stingerGo, m.On ? "Stop hotbar macro" : "Start hotbar macro");
-        string used = m.Count == 1 ? "Pressed 1 time." : $"Pressed {m.Count} times.";
-        _stingerText.Text = _settings.AutoStingerSlot == 0 ? "Pick a slot first." : !m.On ? "It is off." : m.Waiting ? "On, but waiting for Roblox to be in front. " + used : $"On. Next in {Math.Ceiling(m.Left):0} sec. {used}";
+        for (int i = 0; i < StingerMacro.Macros; i++)
+        {
+            if (_stingerGo[i] is not { } go || _stingerText[i] is not { } text) continue;
+            var m = _overlay.Macros[i]; go.Content = (m.On ? "Stop" : "Start") + InBrackets(i == 0 ? Hot.Macro : Hot.Macro2);
+            System.Windows.Automation.AutomationProperties.SetName(go, $"{(m.On ? "Stop" : "Start")} hotbar macro {i + 1}");
+            string used = m.Count == 1 ? "Pressed 1 time." : $"Pressed {m.Count} times.";
+            text.Text = _settings.Hotbar(i).Slots.Count == 0 ? "Pick a slot first." : !m.On ? "It is off." : m.Waiting ? "On, waiting for Roblox. " + used : $"On. Next: slot {m.Next.Slot} in {StingerMacro.Say((int)Math.Ceiling(m.Next.Left))}. {used}";
+        }
     }
 
     private UIElement MacroPage()
@@ -281,7 +304,7 @@ public sealed partial class MenuWindow
     {
         private readonly TextBlock _status = Label("", 15, FontWeights.Bold), _total = Label("", 15), _other = Label("", 15);
         private readonly System.Windows.Shapes.Ellipse _dot = new() { Width = 12, Height = 12, VerticalAlignment = VerticalAlignment.Center, Stroke = Tile.Frozen(0x16, 0x22, 0x2B), StrokeThickness = 1.5 };
-        private readonly UniformGrid _grid = new() { Columns = 3, Margin = new Thickness(-2, 0, -2, 0) }, _picks = new() { Columns = 3, Margin = new Thickness(-2, 2, -2, 0) };
+        private readonly UniformGrid _grid = new() { Columns = 4, Margin = new Thickness(-2, 0, -2, 0) }, _picks = new() { Columns = 4, Margin = new Thickness(-2, 2, -2, 0) };
         private readonly StackPanel _recent = new();
         private Button _clear = null!;
         private string _state = "", _choices = ""; private double _asked = double.NegativeInfinity;

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using D = System.Drawing;
 
 namespace BssOverlay;
@@ -18,14 +19,27 @@ namespace BssOverlay;
 /// <param name="Hive">Buffen hører kun til den eller de slags hive, der står her: "red", "blue" eller "red white". Tomt = alle.</param>
 /// <param name="Most">Ikonet er en måler: fuldt ikon er så mange gange, tomt er x1. Spillet skriver ikke noget tal på det.</param>
 /// <param name="Grey">Tegningen er helt uden farve (bladene), så et farvet ikon med samme form er noget andet.</param>
+/// <param name="Wide">Tallet har decimaler ("x5.95") og fylder næsten hele bredden.</param>
+/// <param name="Exact">Så højt kan det gange-tal komme, spillet selv skriver på ikonet med to decimaler. 0 = det skriver ikke noget.</param>
 /// <param name="Percent">Tallet på ikonet er procent, ikke stacks.</param>
-public sealed record BuffDef(string Id, string Label, (int R, int G, int B) Color, double Duration, int MaxStacks, int Tolerance = 28, bool Percent = false, bool DigitsOnIcon = false, int DrawTolerance = 44, bool Face = false, bool Gradient = false, int DrawMin = 60, bool Sticker = false, double Linger = 0, string? Hive = null, double Most = 0, bool Grey = false)
+public sealed record BuffDef(string Id, string Label, (int R, int G, int B) Color, double Duration, int MaxStacks, int Tolerance = 28, bool Percent = false, bool DigitsOnIcon = false, int DrawTolerance = 44, bool Face = false, bool Gradient = false, int DrawMin = 60, bool Sticker = false, double Linger = 0, string? Hive = null, double Most = 0, bool Grey = false, bool Petal = false, bool Wide = false, double Exact = 0)
 {
+    /// <summary>Den varighed, buffen har for de fleste. 0 = ikke kendt.</summary>
+    public double Normal { get; } = Duration;
+    /// <summary>Varigheden, brugeren selv har skrevet, fordi hiven gør buffen kortere eller længere. 0 = den normale.</summary>
+    internal double Own { get; set; }
+    public double Duration => Own > 0 ? Own : Normal;
+    /// <summary>Kan man selv rette tiden? Måleren og procenterne har ingen.</summary>
+    public bool CanTime => Most == 0 && !Percent;
+
     /// <summary>"x3.4" for en måler, ellers null.</summary>
-    public string? Times(BuffState s) => Most > 0 ? "x" + (1 + (Most - 1) * s.Fraction).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) : null;
+    public string? Times(BuffState s) => Most > 0 ? "x" + (s.Exact ?? 1 + (Most - 1) * s.Fraction).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) : null;
 
     /// <summary>Tegningen er lys: Pop Star og Gummy Star, og ikke rød som Scorching Star.</summary>
-    public bool Pale => Hive is Catalog.Blue or Catalog.White or Catalog.BlueWhite;
+    public bool Pale => Petal || Hive is Catalog.Blue or Catalog.White or Catalog.BlueWhite;
+
+    /// <summary>Et blad fra en bloom, der findes på formen i Petals.cs og ikke med sit eget ikon.</summary>
+    public bool ByShape => Petal && !Grey;
 
     /// <summary>Der kan stå et tal nederst til højre på ikonet, så dér må tegningen ikke sammenlignes.</summary>
     public bool HasDigits => MaxStacks > 1 || DigitsOnIcon;
@@ -68,8 +82,13 @@ public static class Catalog
     /// <summary>Det, kuglen har ramt, mens den triller. x11 goo ved 1000.</summary>
     public static readonly BuffDef GummyCombo = new("gummycombo", "Gummyball Combo", (104, 244, 203), 8, 1000, Tolerance: 54, DrawTolerance: 50, Hive: White);
 
+    /// <summary>Hvert token giver +1 bee attack i 45 sekunder, højst x4. Stemmen kan sige til, når x4 er ved at løbe ud.</summary>
+    public static readonly BuffDef Rage = new("rage", "Rage", (235, 132, 11), 45, 4, Tolerance: 14, Gradient: true, Hive: Red);
+
     public static readonly BuffDef BlueBoost = new("blueboost", "Blue Boost", (144, 255, 142), 15, 20, Hive: Blue);
-    public static readonly BuffDef Aura = new("aura", "Balloon Aura", (250, 253, 56), 0, 10, Hive: BlueWhite);
+    /// <summary>Mørkere gul ballon med et plus. Tallet vokser, når balloner lander i hiven, og kan blive højt. Ikon og farve er målt i videoer fra spillet.</summary>
+    public static readonly BuffDef Blessing = new("blessing", "Balloon Blessing", (195, 195, 80), 0, 999, Tolerance: 40, DrawTolerance: 50, Hive: BlueWhite);
+    public static readonly BuffDef Aura = new("aura", "Balloon Aura", (250, 253, 56), 0, 10, Hive: BlueWhite); // højst x10. En mørkere gul ballon med et højere tal er Balloon Blessing, som er noget andet
     // Resten af det, de hvide guides siger, man skal holde øje med. Ikonerne er rigtige pixels fra spillet.
     public static readonly BuffDef WhiteBoost = new("whiteboost", "White Boost", (144, 255, 142), 15, 10, Hive: White);
     public static readonly BuffDef CoconutCombo = new("coconutcombo", "Coconut Combo", (62, 58, 60), 0, 100, DrawTolerance: 52, Sticker: true, Hive: White);
@@ -83,10 +102,10 @@ public static class Catalog
         Focus,
         new("redboost", "Red Boost", (144, 255, 142), 15, 20, Hive: Red),
         // Varighederne herunder er målt på optagelser fra spillet (pixels tømt pr. sekund). 0 = tømmes ikke på en måde, vi har kunnet måle.
-        new("flameheat", "Flame Heat", (232, 26, 6), 20, 1, DigitsOnIcon: true, Hive: Red),
+        new("flameheat", "Flame Heat", (232, 26, 6), 20, 1, DigitsOnIcon: true, Hive: Red, Exact: 2),
         new("darkheat", "Dark Heat", (143, 79, 180), 0, 99, Hive: Red),
         new("flamefuel", "Flame Fuel", (183, 42, 24), 15, 1, Hive: Red),
-        new("rage", "Rage", (235, 132, 11), 45, 20, Tolerance: 14, Gradient: true, Hive: Red),
+        Rage,
         new("pollenmark", "Pollen Mark", (61, 113, 59), 0, 9, Linger: 1.6),
         new("honeymark", "Honey Mark", (61, 113, 59), 0, 9, DrawMin: 42, Linger: 1.6),
         new("polar", "Polar Bear", (219, 220, 220), 30, 1, Tolerance: 4, DrawTolerance: 24, Face: true),
@@ -95,19 +114,24 @@ public static class Catalog
         new("blackbear", "Black Bear", (108, 115, 122), 30, 1, Tolerance: 4, DrawTolerance: 24, Face: true),
         new("brownbear", "Brown Bear", (179, 137, 87), 30, 1, Tolerance: 4, DrawTolerance: 24, Face: true),
         new("pandabear", "Panda Bear", (240, 239, 236), 30, 1, Tolerance: 4, DrawTolerance: 24, Face: true),
-        new("corruption", "Corruption", (30, 33, 33), 0, 99, Percent: true, DrawTolerance: 78, Sticker: true), // ringen lyser svagere på nogle skærme, og bunden er gennemsigtig
-        // Blå hive. Ikonerne er fra wikien og ikke fra en optagelse, så varigheder, der ikke er kendt, står som 0.
-        PopStar, GummyStar, Gummyball, GummyCombo, WhiteBoost, CoconutCombo,
+        new("corruption", "Corruption", (30, 33, 33), 0, 100, Percent: true, DrawTolerance: 78, Sticker: true), // ringen lyser svagere på nogle skærme, og bunden er gennemsigtig
+        // Blå hive. Ikonerne er fra wikien og er holdt op mod videoer af rigtige blå boosts. Varigheder, der ikke er kendt, står som 0.
+        PopStar, WhiteBoost, GummyStar, Gummyball, GummyCombo, CoconutCombo,
         new("cloudboost", "Cloud Boost", (168, 173, 186), 8, 1, DrawTolerance: 46, DrawMin: 46, Hive: White),
         new("stinger", "Stinger", (255, 0, 0), 30, 1, Hive: White),
-        new("whitepetal", "White Petal", (192, 199, 201), 0, 100, DrawTolerance: 40, DrawMin: 34, Sticker: true, Hive: White, Grey: true), // bunden er gennemsigtig, så tiden kan ikke læses
-        new("blackpetal", "Black Petal", (192, 199, 201), 0, 100, DrawTolerance: 40, Sticker: true, Hive: White, Grey: true),
         new("guidingstar", "Guiding Star", (62, 58, 60), 0, 1, DrawTolerance: 48, Sticker: true, Hive: White),
         BlueBoost,
-        new("bloat", "Bubble Bloat", (72, 128, 204), 0, 1, Hive: Blue, Most: 6), // fyldt helt op er x6
-        Aura,
+        new("bloat", "Bubble Bloat", (72, 128, 204), 0, 1, DigitsOnIcon: true, Hive: Blue, Most: 6, Wide: true, Exact: 6), // fyldt helt op er x6. Spillet skriver tallet oven på boblerne
+        Aura, Blessing,
         new("tide", "Tide", (145, 194, 253), 0, 1, DigitsOnIcon: true, Hive: Blue), // Tidal Surge og Tide Blessing har samme billede
+        // Blade fra blooms. De findes i alle hives. De to første har ingen farve, så deres tid kan ikke læses. Resten tømmes på 8 sekunder.
+        new("whitepetal", "White Petal", (192, 199, 201), 0, 100, DrawTolerance: 40, DrawMin: 34, Sticker: true, Grey: true, Petal: true),
+        new("blackpetal", "Black Petal", (192, 199, 201), 0, 100, DrawTolerance: 40, Sticker: true, Grey: true, Petal: true),
+        Leaf("red", "Red"), Leaf("blue", "Blue"), Leaf("green", "Green"), Leaf("yellow", "Yellow"), Leaf("pink", "Pink"), Leaf("cyan", "Cyan"), Leaf("grey", "Grey"), Leaf("scarlet", "Scarlet"), Leaf("violet", "Violet"), Leaf("merigold", "Merigold"), Leaf("periwinkle", "Periwinkle"),
     ];
+    private static BuffDef Leaf(string id, string name) => new(id + "petal", name + " Petal", (0, 0, 0), 8, 100, Petal: true);
+    /// <summary>Bladenes fliser. De er skjult, til man selv vælger dem, for der er 13.</summary>
+    public static readonly string[] PetalIds = [.. Buffs.Where(b => b.Petal).Select(b => b.Id)];
 
     public static readonly CounterDef[] Counters =
     [
@@ -130,10 +154,39 @@ public static class Catalog
     public static CounterDef[] ZoomedFor(string hive) => Array.FindAll(Zoomed, c => Fits(c.Hive, hive));
 
     /// <summary>De fliser, der betyder mest lige under et boost.</summary>
-    public static readonly HashSet<string> BoostSet = ["precision", "mark", "inspire", "haste", "focus", "redboost", "flameheat", "darkheat", "star", "xflame", "scorch", "popstar", "gummystar", "gummy", "gummyball", "gummycombo", "whiteboost", "coconutcombo", "gummymorph", "coconut", "starsaw", "whitepetal", "blueboost", "bloat", "aura", "tide", "pop", "bubblebombs", "drain"];
+    public static readonly HashSet<string> BoostSet = ["precision", "mark", "inspire", "haste", "focus", "redboost", "flameheat", "darkheat", "star", "xflame", "scorch", "popstar", "gummystar", "gummy", "gummyball", "gummycombo", "whiteboost", "coconutcombo", "blessing", "gummymorph", "coconut", "starsaw", "whitepetal", "blueboost", "bloat", "aura", "tide", "pop", "bubblebombs", "drain"];
+
+    /// <summary>Alle blade varer lige længe, så de har én fælles tid under dette navn.</summary>
+    public const string AllPetals = "petals";
+    /// <summary>Tager brugerens egne tider i brug. Dem, der ikke står på listen, får den normale tid igen.</summary>
+    public static void UseTimes(IReadOnlyDictionary<string, double> times)
+    {
+        foreach (var b in Buffs) b.Own = b.CanTime && times.TryGetValue(b.Petal ? AllPetals : b.Id, out double own) ? own : 0;
+    }
+
+    /// <summary>De seks bjørne. De har én flise sammen, for det er lige meget, hvilken bjørn det er. Det vigtige er, om man har en, og om man har to.</summary>
+    public static readonly string[] BearIds = ["polar", "motherbear", "sciencebear", "blackbear", "brownbear", "pandabear"];
+    public static readonly BuffDef Bear = new("bear", "Bear", (0, 0, 0), 30, 1);
+    /// <summary>Alle bjørne lagt sammen: tallet er, hvor mange der er i gang, og tiden er den, der løber ud først. Icon er den bjørns billede.</summary>
+    public static (BuffState State, string Icon) BearsNow(Snapshot snap)
+    {
+        BuffState? first = null; string icon = BearIds[0]; int n = 0;
+        foreach (string id in BearIds) if (snap.Buffs.TryGetValue(id, out var s) && s.Active) { n++; if (first is null || s.Seconds < first.Seconds) (first, icon) = (s, id); }
+        return first is null ? (BuffState.Off, icon) : (first with { Stacks = n }, icon);
+    }
+    /// <summary>De fliser, der hører til buffs i den slags hive. Bjørnene står som én.</summary>
+    public static BuffDef[] TilesFor(string hive) => Tiles(BuffsFor(hive));
+    public static BuffDef[] Tiles(BuffDef[] buffs) => [.. buffs.Where(b => !BearIds.Skip(1).Contains(b.Id)).Select(b => b.Id == BearIds[0] ? Bear : b)];
+    public static bool IsTile(string id) => id == Bear.Id || (!BearIds.Contains(id) && (Buffs.Any(b => b.Id == id) || Counters.Any(c => c.Id == id)));
 
     /// <summary>De buffs, der følges i den slags hive.</summary>
     public static BuffDef[] BuffsFor(string hive) => hive == Blue ? [.. Array.FindAll(Buffs, b => b.Hive is not null && Fits(b.Hive, Blue)), .. Array.FindAll(Buffs, b => b.Hive is null)] : hive == White ? [.. Array.FindAll(Buffs, b => b.Hive == White), .. Array.FindAll(Buffs, b => b.Hive != White && Fits(b.Hive, hive))] : Array.FindAll(Buffs, b => Fits(b.Hive, hive));
+    /// <summary>Hivens egne buffs og bagefter dem, man selv har hentet fra de andre slags hives.</summary>
+    public static BuffDef[] BuffsFor(string hive, IReadOnlyCollection<string> others) => others.Count == 0 ? BuffsFor(hive) : [.. BuffsFor(hive), .. OtherBuffs(hive).Where(b => others.Contains(b.Id))];
+    public static CounterDef[] CountersFor(string hive, IReadOnlyCollection<string> others) => others.Count == 0 ? CountersFor(hive) : [.. CountersFor(hive), .. OtherCounters(hive).Where(c => others.Contains(c.Id))];
+    /// <summary>De buffs, der ikke hører til i hiven, men som man selv kan vælge at følge.</summary>
+    public static BuffDef[] OtherBuffs(string hive) => Array.FindAll(Buffs, b => !Fits(b.Hive, hive));
+    public static CounterDef[] OtherCounters(string hive) => Array.FindAll(Counters, c => !Fits(c.Hive, hive));
     public static CounterDef[] CountersFor(string hive) => Array.FindAll(Counters, c => Fits(c.Hive, hive));
     /// <summary>Tælleren, der starter stjernen.</summary>
     public static string StarCount(string hive) => hive == Blue ? "pop" : hive == White ? "gummy" : "scorch";
@@ -144,7 +197,7 @@ public static class Catalog
         typeof(Catalog).Assembly.GetManifestResourceStream(id) ?? throw new InvalidOperationException("Missing icon: " + id);
 
     /// <summary>Ikonet, som det vises: AI-opskaleret til fire gange størrelsen. Genkendelsen bruger stadig de rigtige pixels.</summary>
-    public static Stream BigIconStream(string id) => typeof(Catalog).Assembly.GetManifestResourceStream("big_" + id) ?? IconStream(id);
+    public static Stream BigIconStream(string id) => typeof(Catalog).Assembly.GetManifestResourceStream("big_" + (id == Bear.Id ? BearIds[0] : id)) ?? IconStream(id == Bear.Id ? BearIds[0] : id);
 
     public static PixelImage IconPixels(string id)
     {

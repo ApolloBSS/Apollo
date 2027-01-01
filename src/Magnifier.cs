@@ -25,6 +25,9 @@ public sealed record ZoomSpec(int Width, int Height, int MoveX, int MoveY)
 /// <summary>Et klippet udsnit af skærmen, klar til at blive vist større.</summary>
 public sealed record ZoomPicture(int Width, int Height, int[] Pixels, double Time)
 {
+    /// <summary>Taget med alle pixels på en skaleret skærm. Så er det skarpt i sig selv, og AI'en skal ikke gætte.</summary>
+    public bool Full { get; init; }
+
     /// <summary>
     /// Gør billedet større og holder kanterne skarpe. Windows' egen forstørrelse giver slørede tal.
     /// Først regnes de nye pixels ud blødt (Lanczos), og derefter strammes kanterne uden at lave lyse skygger om dem.

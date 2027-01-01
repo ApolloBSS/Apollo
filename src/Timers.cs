@@ -16,7 +16,8 @@ namespace BssOverlay;
 /// <param name="Picture">Den ting, der viser den i menuen.</param>
 /// <param name="Words">Navne, der kan stå efter "from" i spillets besked. Det første er navnet selv.</param>
 /// <param name="Free">Der er også en udgave, som koster tickets og ikke har nogen ventetid, så der skal stå "Free" i beskeden.</param>
-public sealed record TimerDef(string Name, int Minutes, string Picture, bool Beesmas = false, string[]? Words = null, bool Free = false)
+/// <param name="Lasts">Det er en buff, man har så længe, og ikke noget, man venter på. Den begynder forfra, hver gang man får den igen.</param>
+public sealed record TimerDef(string Name, int Minutes, string Picture, bool Beesmas = false, string[]? Words = null, bool Free = false, bool Lasts = false)
 {
     public string Wait => Minutes % 60 == 0 ? $"{Minutes / 60} hour{(Minutes == 60 ? "" : "s")}" : Minutes < 60 ? $"{Minutes} min" : $"{Minutes / 60}h {Minutes % 60}m";
 }
@@ -56,8 +57,10 @@ public sealed class TimerBoard
         new("Onett's Lid Art", 480, "Lid Art", true, ["Lid Art"]),
         new("Honey Wreath", 30, "Honey Wreath", true),
         new("Gummy Beacon", 480, "Gummy Beacon", true),
+        new("Robo Party", 180, "Glitched Drive", true, ["Robo Bear Party", "Robo Bear's Party"]),
+        new("Festive Nymph Blessing", 480, "Festive Bean", true, ["Festive Nymph"], Lasts: true),
     ];
-    public static readonly string[] Usual = ["Wealth Clock", "Honey Dispenser", "Treat Dispenser", "Blueberry Dispenser", "Strawberry Dispenser", "Coconut Dispenser", "Royal Jelly Dispenser", "Glue Dispenser"];
+    public static readonly string[] Usual = ["Wealth Clock", "Honey Dispenser", "Treat Dispenser", "Blueberry Dispenser", "Strawberry Dispenser", "Coconut Dispenser", "Royal Jelly Dispenser", "Glue Dispenser", "Robo Pass Dispenser"];
     /// <summary>Alle dem, der kun er der i Beesmas. De slås til og fra på én gang.</summary>
     public static readonly string[] Beesmas = [.. All.Where(t => t.Beesmas).Select(t => t.Name)];
 
@@ -141,6 +144,7 @@ public sealed class TimerBoard
     }
 
     private static readonly Regex From = new(@"^\W{0,2}\+\s?(?<n>[\d.,lI|\s]+?)\s+[A-Za-z].*?[\(\[{]\s*[ft]ro\w{1,2}\s+(?<from>[^\)\]}]{4,})", RegexOptions.CultureInvariant),
+        Blessed = new(@"^\W{0,2}\+\s?[\dlI|]+\s+(?<what>[A-Za-z' ]*Blessing)\b", RegexOptions.CultureInvariant),
         Self = new(@"^\W{0,2}(Activated|Serving)\b(?<rest>.+)$", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase),
         Not = new(@"\b(cooldown|come back|not ready|ready in|wait|requires?|need|must|locked)\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
@@ -155,6 +159,7 @@ public sealed class TimerBoard
             // Den, der koster tickets, giver altid kun én. Får man flere på én gang, er det den gratis.
             return best.Name.StartsWith("Royal", StringComparison.Ordinal) && int.TryParse(Regex.Replace(m.Groups["n"].Value, @"[^\d]", ""), NumberStyles.None, CultureInfo.InvariantCulture, out int n) && n >= 2 ? best : null;
         }
+        if (Blessed.Match(text) is { Success: true } got) return Closest(got.Groups["what"].Value.Trim()) is { Lasts: true } blessing ? blessing : null;
         if (Self.Match(text) is not { Success: true } s) return null;
         // "Activated ..." og "Serving up some Beesmas Dinner": navnet står et sted i resten.
         var words = Regex.Replace(s.Groups["rest"].Value, @"[^A-Za-z' ]", " ").Split(' ', StringSplitOptions.RemoveEmptyEntries);
@@ -180,12 +185,13 @@ public sealed class TimerBoard
         lock (_lock)
         {
             // Man får flere beskeder fra den samme, og de bliver læst flere gange. De hører alle til den gang, den blev taget.
-            if (_runs.TryGetValue(t.Name, out var run) && (run.Total - (run.End - Clock()).TotalSeconds) / 60 is >= 0 and var gone && run.End > Clock() && gone < Math.Min(10, t.Minutes / 3.0)) return null;
+            if (!t.Lasts && _runs.TryGetValue(t.Name, out var run) && (run.Total - (run.End - Clock()).TotalSeconds) / 60 is >= 0 and var gone && run.End > Clock() && gone < Math.Min(10, t.Minutes / 3.0)) return null;
             Set(t, t.Minutes * 60);
         }
         return t;
     }
 
+    public static string Text(TimerDef t, double? left) => t.Lasts && left is <= 0 ? "ENDED" : Text(left);
     public static string Text(double? left) => left is not { } s ? "--" : s <= 0 ? "READY" : s >= 3600 ? $"{(int)(s / 3600)}h {(int)(s % 3600 / 60):00}m" : s >= 60 ? $"{(int)(s / 60)}m {(int)(s % 60):00}s" : $"{Math.Ceiling(s):0}s";
 
     /// <summary>De valgte: først dem, der er klar, så dem, der snart er det, og til sidst dem, der ikke er taget endnu.</summary>
@@ -218,6 +224,7 @@ public sealed class TimerWindow : FloatingWindow
         Body = _scale; PlaceTimers();
     }
 
+    internal override bool Yields => _settings.TimerLeft is null;
     public void PlaceTimers() => Place(_settings.TimerLeft, _settings.TimerTop, 364, SystemParameters.PrimaryScreenHeight * 0.12);
     protected override void Moved(double left, double top) { _settings.TimerLeft = left; _settings.TimerTop = top; }
 
@@ -229,10 +236,10 @@ public sealed class TimerWindow : FloatingWindow
             _scale.Width = Wide * _settings.TimerSize / 100;
             var list = _settings.Demo ? Example() : board.Picked(_settings.TimerItems);
             // Kun når noget ser anderledes ud, laves rækkerne om. Det er højst én gang i sekundet.
-            string state = string.Join('|', list.Select(t => t.Def.Name + TimerBoard.Text(t.Left)));
+            string state = string.Join('|', list.Select(t => t.Def.Name + TimerBoard.Text(t.Def, t.Left)));
             if (state != _state || _rows.Children.Count == 0) { _state = state; Fill(list); }
         }
-        if (show != IsVisible) { if (show) Show(); else Hide(); }
+        Appear(show);
     }
 
     private void Fill(List<(TimerDef Def, double? Left)> list)
@@ -241,7 +248,7 @@ public sealed class TimerWindow : FloatingWindow
         foreach (var (def, left) in list)
         {
             var row = new DockPanel { Margin = new Thickness(0, 1, 0, 1), Opacity = left is null ? 0.6 : 1 };
-            var time = new Outlined(TimerBoard.Text(left), 18, FontWeights.Black) { VerticalAlignment = VerticalAlignment.Center, Paint = left is <= 0 ? Ready : left is < 60 ? Soon : Brushes.White };
+            var time = new Outlined(TimerBoard.Text(def, left), 18, FontWeights.Black) { VerticalAlignment = VerticalAlignment.Center, Paint = left is <= 0 && !def.Lasts ? Ready : left is < 60 ? Soon : Brushes.White };
             DockPanel.SetDock(time, Dock.Right); row.Children.Add(time);
             var pic = TimerBoard.Icon(def, 26); pic.Margin = new Thickness(0, 0, 7, 0); DockPanel.SetDock(pic, Dock.Left); row.Children.Add(pic);
             row.Children.Add(new Viewbox { Child = new Outlined(def.Name.Replace(" Dispenser", ""), 16), Height = 20, StretchDirection = StretchDirection.DownOnly, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) });

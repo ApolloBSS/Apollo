@@ -22,7 +22,7 @@ public static class Theme
 
     public static readonly Palette[] All =
     [
-        new("black", "Black honey", "#121317", "#24262D", "#31343D", "#3B3E48", "#B97A08", "#1D5A33", "#23693D", "#FFC23A", "#F4F7F9", "#101114", "#303238", "#3A3424"),
+        new("black", "Black honey", "#121317", "#24262D", "#31343D", "#3B3E48", "#B97A08", "#1D5A33", "#7A540C", "#FFC23A", "#F4F7F9", "#101114", "#303238", "#3A3424"),
         new("popstar", "Pop Star", "#0A1730", "#16305C", "#20417A", "#2A5594", "#1465C8", "#0F6A63", "#1869B6", "#4FE3FF", "#F2FAFF", "#081226", "#27344E", "#1B3A66"),
         new("red", "Red hive", "#D02F1D", "#F56C56", "#FF8572", "#A32113", "#3BB058", Done, Bar, "#E53E4C", DarkInk, "#1B1015", "#3A3034", "#4A262C"),
         new("blue", "Blue hive", "#2C6DB8", "#7DBDF3", "#98CDF9", "#1D4F8C", "#3BB058", Done, Bar, "#3E97FF", DarkInk, "#0E1624", "#2E3644", "#21375A"),
@@ -48,7 +48,8 @@ public static class Theme
     public const double Glass = 0.62;
 
     /// <summary>Farven på de knapper, man trykker på.</summary>
-    private static readonly Dictionary<string, string> Keys = new() { ["black"] = "#FFC23A", ["popstar"] = "#4FD8FF", ["red"] = "#FFD047", ["blue"] = "#FFE066", ["gummy"] = "#4DFFC0", ["honey"] = "#FFF3C4", ["precision"] = "#FFB8F0", ["focus"] = "#F2FF7A", ["dark"] = "#FF6470", ["light"] = "#FFB52E", ["sakura"] = "#FF5C98", ["sunset"] = "#FFE07A", ["mint"] = "#FFE27A", ["ocean"] = "#FFD36A", ["royal"] = "#FFD24A", ["midnight"] = "#B9A6FF", ["lava"] = "#FF8A2A", ["neon"] = "#00F0FF", [Plain.Black] = "#E6EAEE", [Plain.White] = "#B4C0CC" };
+    private static readonly Dictionary<string, string> Keys = new() { ["black"] = "#FFC23A", ["popstar"] = "#4FD8FF", ["red"] = "#FFD047", ["blue"] = "#FFE066", ["gummy"] = "#4DFFC0", ["honey"] = "#FFF3C4", ["precision"] = "#FFB8F0", ["focus"] = "#F2FF7A", ["dark"] = "#FF6470", ["light"] = "#FFB52E", ["sakura"] = "#FF5C98", ["sunset"] = "#FFE07A", ["mint"] = "#FFE27A", ["ocean"] = "#FFD36A", ["royal"] = "#FFD24A", ["midnight"] = "#B9A6FF", ["lava"] = "#FF8A2A", ["neon"] = "#00F0FF", [Plain.Black] = "#E6EAEE", [Plain.White] = "#B4C0CC",
+    };
 
     public const string OwnId = "own";
     /// <summary>Temaet, man selv blander farverne til.</summary>
@@ -87,6 +88,9 @@ public static class Theme
     public static readonly SolidColorBrush Board = new(), Card = new(), Hover = new(), Line = new(), Head = new(), On = new(), Fill = new(), Accent = new(), Ink = new(),
         TileBack = new(), TileOff = new(), TileTrack = new();
 
+    /// <summary>Tavlens farve, som baggrunden skinner lidt igennem.</summary>
+    public static readonly SolidColorBrush Glazed = new() { Opacity = 0.72 };
+
     /// <summary>Knapperne i MenuStyles henter farverne ved navn i dette bibliotek.</summary>
     private static readonly List<ResourceDictionary> Targets = [];
 
@@ -109,7 +113,7 @@ public static class Theme
     {
         var p = Current = id == OwnId ? Own : All.FirstOrDefault(t => t.Id == id) ?? All[0];
         void Set(SolidColorBrush brush, string color) => brush.Color = Parse(color);
-        Set(Board, p.Board); Set(Card, p.Card); Set(Hover, p.Hover); Set(Line, p.Line); Set(Head, p.Head); Set(On, p.On); Set(Fill, p.Fill); Set(Accent, p.Accent); Set(Ink, p.Ink);
+        Set(Board, p.Board); Set(Glazed, p.Board); Set(Card, p.Card); Set(Hover, p.Hover); Set(Line, p.Line); Set(Head, p.Head); Set(On, p.On); Set(Fill, p.Fill); Set(Accent, p.Accent); Set(Ink, p.Ink);
         Set(TileBack, p.TileBack); Set(TileOff, p.TileOff); Set(TileTrack, p.TileTrack);
         var (key, keyInk) = KeyOf(p.Id); Set(Key, key); Set(KeyInk, keyInk); KeyHover.Color = Blend(Key.Color, System.Windows.Media.Colors.White, 0.3); KeyEdge.Color = Blend(Key.Color, System.Windows.Media.Colors.Black, 0.48);
         bool white = Bright(p); Set(Text, white ? BlackInk : "#FFFFFF"); if (white) { Set(Ink, BlackInk); Set(KeyInk, BlackInk); } Set(TextEdge, white ? "#FFFFFF" : "#262B30"); Set(Sign, white ? "#7A4E00" : "#FFD047");

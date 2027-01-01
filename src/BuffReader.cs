@@ -11,10 +11,13 @@ namespace BssOverlay;
 /// <param name="Timed">Falsk, når tiden ikke kendes, og der kun kan vises stacks.</param>
 public sealed record BuffState(bool Active, int? Stacks, double Seconds, double Fraction, bool Timed = true)
 {
+    /// <summary>Gange-tallet, spillet selv skriver på ikonet ("x1.43"). null, når det ikke kan læses eller ikke findes.</summary>
+    public double? Exact { get; init; }
     public static readonly BuffState Off = new(false, null, 0, 0);
 }
 
-public sealed record Snapshot(IReadOnlyDictionary<string, BuffState> Buffs, IReadOnlyDictionary<string, int?> Counters)
+/// <param name="Hive">Hiven, tallene er fra. Buffs, man selv har hentet fra en anden slags hive, tæller ikke med i boostet.</param>
+public sealed record Snapshot(IReadOnlyDictionary<string, BuffState> Buffs, IReadOnlyDictionary<string, int?> Counters, string? Hive = null)
 {
     public BuffState this[BuffDef b] => Buffs.TryGetValue(b.Id, out var s) ? s : BuffState.Off;
 }
@@ -24,13 +27,13 @@ public sealed record Snapshot(IReadOnlyDictionary<string, BuffState> Buffs, IRea
 /// </summary>
 public sealed class BuffTracker(BuffDef def)
 {
-    private readonly double _pixel = def.Duration / BuffTemplate.Size; // sekunder pr. pixel af ikonets højde
+    private double _pixel => def.Duration / BuffTemplate.Size; // sekunder pr. pixel af ikonets højde
     // Buffen løber ud et sted mellem _early og _late. Hver aflæsning gør intervallet smallere.
     private double _early, _late, _lastSeen = double.NegativeInfinity;
     private double _heldFill, _heldSince, _readAt;
     private int _seen, _jumps, _x, _empty;
     private double _end = double.NegativeInfinity; // kun ikoner uden synlig tid
-    private int? _stacks, _candidate;
+    private int? _stacks, _candidate; private double? _exact, _exactNext; private double _exactAt;
     private double _level, _nextLevel = -1; // kun målere: hvor meget af ikonet der er fyldt
 
     /// <summary>En velkendt buff må være væk lidt længere (ikonet hopper), før flisen slukkes.
@@ -51,7 +54,7 @@ public sealed class BuffTracker(BuffDef def)
             if (!running && now - _lastSeen > Patience) { _seen = 0; _empty++; }
             return;
         }
-        if (now - _lastSeen > Patience) { _seen = 0; _stacks = null; _candidate = null; _jumps = 0; _heldSince = now; }
+        if (now - _lastSeen > Patience) { _seen = 0; _stacks = null; _candidate = null; _exact = _exactNext = null; _jumps = 0; _heldSince = now; }
 
         if (def.Sticker)
         {
@@ -91,6 +94,12 @@ public sealed class BuffTracker(BuffDef def)
             if (_stacks is null || s == _candidate) _stacks = s;
             _candidate = s;
         }
+        // Tallet med decimaler falder lidt ad gangen. Springer det, skal det ses to gange.
+        if (r.Exact is { } times)
+        {
+            if (_exact is null || Math.Abs(times - _exact.Value) <= 0.06 || (_exactNext is { } next && Math.Abs(times - next) <= 0.06)) (_exact, _exactAt) = (times, now);
+            _exactNext = times;
+        }
         // En ny højde skal også ses to gange, for ikonet hopper, hver gang der kommer mere på.
         if (def.Most > 0) { if (_seen == 0 || Math.Abs(r.Fill - _nextLevel) < 0.03) _level = r.Fill; _nextLevel = r.Fill; }
         _x = r.X;
@@ -112,6 +121,14 @@ public sealed class BuffTracker(BuffDef def)
 
     public BuffState State(double now)
     {
+        var s = Seen(now); if (!s.Active || _exact is not { } times || now - _exactAt > 1.5) return s;
+        // Flame Heat falder fra x2 til x1 på hele sin tid, så tallet siger også, hvor lang tid der er tilbage. Det er mere præcist end farven.
+        if (def.Exact == 2) { double left = Math.Clamp((times - 1) * def.Duration - (now - _exactAt), 0.1, def.Duration); return s with { Seconds = left, Fraction = left / def.Duration, Timed = true, Exact = 1 + left / def.Duration }; }
+        return s with { Exact = times };
+    }
+
+    private BuffState Seen(double now)
+    {
         if (_seen < 2) return BuffState.Off;
         if (def.Duration <= 0) return Running(now) ? new BuffState(true, _stacks, 0, def.Most > 0 ? _level : 1, false) : BuffState.Off;
         if (def.Sticker)
@@ -124,6 +141,8 @@ public sealed class BuffTracker(BuffDef def)
         // De sidste par pixels kan ikke ses, så dér tælles der færdig på uret.
         bool finishing = (_early + _late) / 2 - _lastSeen < 2.2 * _pixel;
         if (left <= 0 || (!Running(now) && !finishing)) return BuffState.Off;
+        // Kunne kanten på et blad ikke ses endnu, er tiden et rent gæt, og så vises kun, at det er der.
+        if (def.Petal && Doubt > 1.6) return new BuffState(true, _stacks, 0, 1, false);
         return new BuffState(true, _stacks, left, left / def.Duration);
     }
 }
@@ -139,6 +158,7 @@ public sealed class BuffReader : IDisposable
     private readonly Thread _thread, _fast, _side;
     private readonly Dictionary<string, CountMemory> _counters = [];
     private D.Rectangle[] _own = [];
+    private bool _fits, _trying; private double _looked;
     private volatile bool _robloxFound, _covering, _hidden, _hiddenByMe;
 
     public BuffReader()
@@ -156,6 +176,9 @@ public sealed class BuffReader : IDisposable
     /// <summary>Den slags hive, der ledes efter buffs til.</summary>
     public string Hive { get => _hive; set => _hive = value; }
     private volatile string _hive = Catalog.Red;
+    /// <summary>De fliser fra andre slags hives, brugeren selv har valgt.</summary>
+    public string[] Others { get => _others; set => _others = value; }
+    private volatile string[] _others = [];
 
     /// <summary>Overlayets egne fliser ligger oven på buff-rækken, så den kan ikke læses.</summary>
     public bool Covering => _covering;
@@ -189,18 +212,6 @@ public sealed class BuffReader : IDisposable
     public ZoomPicture? Coconut => _coconut;
     public ZoomPicture? Honey { get => _honey; private set => _honey = value; }
     public ZoomPicture? Pollen { get => _pollen; private set => _pollen = value; }
-    /// <summary>Skal der ledes efter en Smiley på fieldet? Kun når nogen har brug for svaret, for det er hele skærmen, der ses igennem.</summary>
-    public bool WatchField { get => _watchField; set => _watchField = value; }
-    private volatile bool _watchField;
-    private double _smileySeen = double.NegativeInfinity, _smileyUntil = double.NegativeInfinity;
-    private int _smileyHits;
-    /// <summary>Skiven drejer rundt og kan ikke ses, når den står på kant. Er den set flere gange, ventes der derfor lidt, før den regnes for væk.</summary>
-    public bool SmileyOnField => Now < Volatile.Read(ref _smileyUntil);
-    private void SawSmiley()
-    {
-        double now = Now; _smileyHits = now - _smileySeen < 3 ? _smileyHits + 1 : 1; _smileySeen = now;
-        Volatile.Write(ref _smileyUntil, now + (_smileyHits >= 2 ? 1.5 : 1));
-    }
     /// <summary>Ikoner, der har været i rækken for nylig, det nyeste først. Bruges, når brugeren skal pege på et.</summary>
     public RecentIcons.Seen[] Recent => _recentList;
     private readonly RecentIcons _recent = new();
@@ -290,20 +301,20 @@ public sealed class BuffReader : IDisposable
 
     public Snapshot Current()
     {
-        double now = _clock.Elapsed.TotalSeconds; string hive = _hive;
+        double now = _clock.Elapsed.TotalSeconds; string hive = _hive; string[] others = _others;
         // Lige efter et skift er der stadig tal fra den anden hive. De hører ikke til her.
         lock (_lock)
-            return new Snapshot(Catalog.BuffsFor(hive).ToDictionary(b => b.Id, b => _trackers[b.Id].State(now)),
-                _counters.Where(c => now - c.Value.Seen < 1.5 && Catalog.Shown(c.Key, hive)).ToDictionary(c => c.Key, c => c.Value.Value));
+            return new Snapshot(Catalog.BuffsFor(hive, others).ToDictionary(b => b.Id, b => _trackers[b.Id].State(now)),
+                _counters.Where(c => now - c.Value.Seen < 1.5 && (Catalog.Shown(c.Key, hive) || others.Contains(c.Key))).ToDictionary(c => c.Key, c => c.Value.Value), hive);
     }
 
     private void Loop()
     {
         ScreenGrab.Named("buffs"); IntPtr window = IntPtr.Zero;
-        using ScreenGrab.Grabber grabTop = new(), grabAll = new(), grabBand = new();
+        using ScreenGrab.Grabber grabTop = new(), grabBand = new();
         for (int round = 0; !_stop.Wait(_hidden ? 250 : 50); round++)
         {
-            if (_bar.Hive != _hive) { _bar.Hive = _hive; _counterRow.Hive = _hive; }
+            { var others = _others; _bar.Use(_hive, others); _counterRow.Use(_hive, others); }
             var area = ScreenGrab.ClientArea(window);
             if (area is null)
             {
@@ -316,7 +327,7 @@ public sealed class BuffReader : IDisposable
             try
             {
                 D.Rectangle[] own;
-                lock (_lock) own = _own;
+                lock (_lock) own = _own; own = Array.ConvertAll(own, ScreenGrab.ToGame);
                 var mineAt = own.Select(r => { r.Offset(-a.X, -a.Y); return r; }).ToArray();
                 // Ligger der noget oven på rækken eller tallene, læses Roblox-vinduet alene. Så er intet dækket.
                 var topAt = new D.Rectangle(a.X, a.Y, a.Width, Math.Min(BuffBar.BandHeight, a.Height));
@@ -330,8 +341,12 @@ public sealed class BuffReader : IDisposable
                     var top = alone ?? grabTop.Take(topAt);
                     double now = _clock.Elapsed.TotalSeconds;
                     var found = _bar.Read(top, ignore);
+                    // Er skærmen skaleret, og er her ingen række, prøves den anden størrelse. Er rækken først fundet, bliver det ved den.
+                    // Honningtallet står der altid, også når man ingen buffs har. Kan det læses, passer størrelsen.
+                    if (found.Count > 0 || (!_fits && ScreenGrab.MayBeScaled(window) && HoneyReader.Read(top).Honey is not null)) { _fits = true; _trying = false; _looked = now; }
+                    else if (!_fits && cover == IntPtr.Zero && now - _looked > (_trying ? 0.7 : 3) && ScreenGrab.MayBeScaled(window)) { _looked = now; _trying = !_trying; ScreenGrab.TryOther(); _bar.Forget(); } // et kort blik, og så tilbage
                     var prompt = KeyPrompt.Find(top);
-                    Honey = Zoomed(true) ?? Honey; Pollen = Zoomed(false) ?? Pollen;
+                    if (!_trying) { Honey = Zoomed(true) ?? Honey; Pollen = Zoomed(false) ?? Pollen; }
                     if ((Meter.Running || _watchRates) && (!Settings.TestMode || ScreenGrab.LiveTest || ScreenGrab.Playback is not null))
                     {
                         var part = HoneyReader.Area(top.Width); var onScreen = part; onScreen.Offset(a.X, a.Y);
@@ -343,7 +358,7 @@ public sealed class BuffReader : IDisposable
                         // Lå luppen oven på feltet, ville den vise sig selv.
                         if (ignore.Any(r => r.IntersectsWith(part))) return null;
                         var onScreen = part; onScreen.Offset(a.X, a.Y);
-                        return !see && ScreenGrab.IsCovered(window, onScreen) ? null : top.Cut(part, now);
+                        return !see && ScreenGrab.IsCovered(window, onScreen) ? null : grabTop.Full(part, now) ?? top.Cut(part, now);
                     }
                     if (cover == IntPtr.Zero && _bar.Row is { } line && now - _recentAt > 0.4)
                     {
@@ -368,13 +383,6 @@ public sealed class BuffReader : IDisposable
                             if (cover != IntPtr.Zero && !found.ContainsKey(id)) tracker.Hold(now);
                             else tracker.Update(found.GetValueOrDefault(id), now, prompt);
                         }
-                }
-
-                if (_watchField && round % 5 == 1)
-                {
-                    var (score, where) = FieldSmiley.Find(grabAll.Take(a), mineAt);
-                    // Er det et andet vindue, der ligger oven på spillet, tæller det ikke.
-                    if (score >= FieldSmiley.Need && !ScreenGrab.IsCovered(window, new D.Rectangle(a.X + where.X - 8, a.Y + where.Y - 8, 16, 16))) SawSmiley();
                 }
 
                 if (round % 2 == 0) // tallene skifter hurtigt under et boost
@@ -419,16 +427,42 @@ public sealed class BuffReader : IDisposable
     public LootState Messages => (LootState)_messages;
     private volatile int _messages;
 
+    /// <summary>Skal der holdes øje med runden i Robo Bear Challenge?</summary>
+    public bool WatchRound { get => _watchRound; set => _watchRound = value; }
+    private volatile bool _watchRound; private volatile int _round;
+    /// <summary>Runden lige nu, eller null, når man ikke er i en Robo Bear Challenge.</summary>
+    public int? Round => _round is var r && r > 0 ? r : null;
+
     /// <summary>Beskederne i højre side har deres egen runde, så de aldrig venter på noget andet. En besked står der i syv sekunder, og der kigges ti gange i sekundet.</summary>
     private void LootLoop()
     {
         ScreenGrab.Named("beskeder"); using var grab = new ScreenGrab.Grabber(); MessageTracker? tracker = null; PromptWatch? watch = null; PromptBox? prompt = null; ScreenGrab.Grabber? keep = null; IntPtr window = IntPtr.Zero; double last = double.NegativeInfinity;
-        LootState state = LootState.Off;
+        LootState state = LootState.Off; RoundReader? rounds = null; var memory = new RoundMemory(); double roundAt = double.NegativeInfinity; ScreenGrab.Grabber? side = null;
         while (!_stop.Wait(state == LootState.Reading ? 100 : state is LootState.Off or LootState.Covered ? 250 : 1000))
         {
-            _messages = (int)(state = Look());
+            _messages = (int)(state = Look()); LookRound();
         }
-        Loot.Flush(); Resources.Flush(); keep?.Dispose();
+        Loot.Flush(); Resources.Flush(); keep?.Dispose(); side?.Dispose();
+
+        // En runde varer flere minutter, så hvert andet sekund er rigeligt. Er feltet der ikke, er det kun et lille billede, der ses igennem.
+        void LookRound()
+        {
+            if (!_watchRound || (Settings.TestMode && !ScreenGrab.LiveTest && ScreenGrab.Playback is null)) { _round = 0; return; }
+            double now = Now; if (now - roundAt < (_round == 0 ? 2 : 1)) return; roundAt = now;
+            if (ScreenGrab.ClientArea(window) is not { } a && (ScreenGrab.ClientArea(window = ScreenGrab.FindRoblox()) is not { } b || (a = b).IsEmpty)) return;
+            rounds ??= new RoundReader(); if (!rounds.Works) return;
+            try
+            {
+                var area = RoundReader.Area(a.Width, a.Height); area.Offset(a.X, a.Y); var alone = ScreenGrab.SeesThrough(window, area) ? (side ??= new()).FromWindow(area) : null; var img = alone ?? (side ??= new()).Take(area); int? read = null;
+                if (RoundReader.Find(img) is { } head)
+                {
+                    var on = new D.Rectangle(area.X + head.X, area.Y + head.Y, head.Width, head.Height + 28); D.Rectangle[] own; lock (_lock) own = _own; own = Array.ConvertAll(own, ScreenGrab.ToGame);
+                    if (alone is not null || (!own.Any(o => o.IntersectsWith(on)) && !ScreenGrab.IsCovered(window, on))) read = rounds.Read(img, head);
+                }
+                memory.Update(read, now); _round = memory.Round ?? 0;
+            }
+            catch (Exception e) when (e is Win32Exception or System.Runtime.InteropServices.COMException) { }
+        }
 
         LootState Look()
         {
@@ -441,7 +475,7 @@ public sealed class BuffReader : IDisposable
             tracker ??= new MessageTracker { Heard = text => { if (_watchTimers) Timers.Hear(text); } }; if (!tracker.Works) return LootState.NoText;
             try
             {
-                D.Rectangle[] own; lock (_lock) own = _own;
+                D.Rectangle[] own; lock (_lock) own = _own; own = Array.ConvertAll(own, ScreenGrab.ToGame);
                 double now = Now;
                 if (_watchTimers)
                 {

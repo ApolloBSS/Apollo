@@ -33,7 +33,7 @@ internal sealed unsafe class WindowGrab : IDisposable
 
     /// <summary>Windows 10 tegner en gul kant om et vindue, der læses sådan. Kanten kan først slås fra i Windows 11.</summary>
     public static bool Supported { get; } = Environment.OSVersion.Version.Build >= 22000 && Check();
-    private static bool Check() { try { return GraphicsCaptureSession.IsSupported(); } catch (Exception e) when (e is COMException or TypeLoadException) { return false; } }
+    private static bool Check() { try { return GraphicsCaptureSession.IsSupported(); } catch (Exception e) when (e is not OutOfMemoryException) { return false; } }
 
     /// <summary>Er der et nyt billede af netop dette vindue? Starter, hvis den ikke er i gang; så går der et øjeblik, før svaret er ja.</summary>
     public bool Ready(IntPtr window)
