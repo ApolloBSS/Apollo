@@ -44,7 +44,7 @@ dotnet publish src -c Release -r win-x64 --self-contained true -p:EnableCompress
 
 Version 3.1.9 was built from this code with .NET SDK 10.0.302. Building it again on the same PC gave exactly the same file:
 
-    SHA256 AC7349B01E27C53E1507EED43AC28A9DA945ACF64A968414951C4F64EA8DADC6
+    SHA256 B3083829BF3D221330082534DB3AD7EDA9C1BF912E6A2462786A858A385F015D
 
 Other SDK versions can give a different file.
 
